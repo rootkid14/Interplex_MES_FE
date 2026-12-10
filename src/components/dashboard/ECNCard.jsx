@@ -29,17 +29,14 @@ const ECNCard = ({ ecn, readonly = false }) => {
     // 2. Chuyển trang NGAY LẬP TỨC để tạo cảm giác phản hồi nhanh
     navigate('/model-config'); // Đảm bảo route này khớp với dự án của bạn
 
-    // 3. Bắn API xác nhận chạy ngầm
-    try {
-      await dashboardAPI.acknowledgeECNSingleModel(ecn.LogID, modelNo);
-    } catch (error) {
-      console.error("Lỗi cập nhật trạng thái ECN:", error);
-    }
+    // OPEN != FINISH. Acknowledge is performed by Backend only after
+    // ModelConfig save succeeds in the same transaction.
   };
 
   const handleAcknowledge = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!canAcknowledge) return;
     try {
       setIsUpdating(true);
       const result = await dashboardAPI.acknowledgeECN(ecn.LogID); 
@@ -89,6 +86,13 @@ const ECNCard = ({ ecn, readonly = false }) => {
     return { diffs: computedDiffs, changeIcon: icon, changeColor: color, changeLabel: label };
   }, [ecn]);
 
+  const affected = Array.isArray(ecn.AffectedModels)
+    ? Object.fromEntries(ecn.AffectedModels.map(model => [model, false]))
+    : (ecn.AffectedModels || {});
+  const totalModels = Object.keys(affected).length;
+  const doneModels = Object.values(affected).filter(value => value === true).length;
+  const canAcknowledge = totalModels > 0 && doneModels === totalModels;
+
   const displayName = ecn.Component || (ecn.NewData?.Component ? ecn.NewData.Component.trim() : '(Root Level)');
 
   return (
@@ -109,10 +113,11 @@ const ECNCard = ({ ecn, readonly = false }) => {
         
         {!readonly && (
             <ActionButton 
-                label={isUpdating ? "..." : "Acknowledge"} 
+                label={isUpdating ? "..." : (canAcknowledge ? "Acknowledge" : `Pending ${totalModels - doneModels}`)} 
                 icon={isUpdating ? <Loader2 size={16} className="animate-spin"/> : <CheckCircle2 size={16} />} 
                 color="indigo" 
-                onClick={handleAcknowledge}
+                className={!canAcknowledge ? 'opacity-40 cursor-not-allowed' : ''}
+                onClick={canAcknowledge ? handleAcknowledge : undefined}
             />
         )}
       </div>
@@ -143,16 +148,14 @@ const ECNCard = ({ ecn, readonly = false }) => {
 
       {/* MODELS FOOTER */}
       <div className="flex flex-col gap-2">
-        <span className="text-xs text-slate-400 uppercase font-bold">Các Model bị ảnh hưởng (Click để xử lý):</span>
+        <span className="text-xs text-slate-400 uppercase font-bold">Các Model bị ảnh hưởng (Click để review): {doneModels}/{totalModels} FINISHED</span>
         <div className="flex flex-wrap gap-2">
           {Object.entries(
-            Array.isArray(ecn.AffectedModels) 
-              ? ecn.AffectedModels.reduce((acc, curr) => ({ ...acc, [curr]: false }), {}) 
-              : (ecn.AffectedModels || {})
+            affected
           ).map(([model, isChecked]) => (
             <button 
               key={model} 
-              disabled={readonly}
+              disabled={readonly || isChecked === true}
               type="button" 
               onClick={(e) => handleNavigateToConfig(e, model)} 
               className={`flex items-center gap-1.5 px-3 py-2.5 rounded text-s font-mono font-bold border transition-all ${isChecked ? 'bg-emerald-900/30 text-emerald-400 border-emerald-500/30 line-through opacity-60' : 'bg-rose-900/50 text-indigo-200 border-rose-500/60 hover:bg-rose-600/40'}`}

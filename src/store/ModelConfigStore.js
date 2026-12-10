@@ -11,6 +11,7 @@ export const rawUomIssues = (nodes, configRules) => {
   const found = new Map();
   const problems = [];
   const walk = (items) => (items || []).forEach(node => {
+    if (node?.__ecnRemoved || node?.__ecnAncestorRemoved) return;
     const part = String(node.Component || '').trim();
     if (configRules[part]?.scanType === 'RAW_QTY') {
       const unit = normalizedUom(node.Unit);
@@ -34,6 +35,7 @@ const hydrateRawUoms = (nodes, configRules) => {
   const updated = { ...configRules };
   const changes = [];
   const walk = (items) => (items || []).forEach(node => {
+    if (node?.__ecnRemoved || node?.__ecnAncestorRemoved) return;
     const pn = String(node.Component || '').trim();
     const rule = updated[pn];
     if (rule?.scanType === 'RAW_QTY') {
@@ -75,6 +77,121 @@ const restoreSavedExtendedBOM = async (nodes, savedRules, loadBOM, parentPath = 
   }
 };
 
+
+// ECN review is intentionally transient: no changes to persisted JsonData or routingData schema.
+// We can show a removed row from the ECN OldData, but older IGNORED grandchildren
+// cannot always be reconstructed from compactRules (which deliberately omit them).
+const reviewPN = (value) => String(value ?? '').trim();
+const isRemovedNode = (node) => Boolean(node?.__ecnRemoved || node?.__ecnAncestorRemoved);
+const walkLive = (nodes, visit) => (nodes || []).forEach(node => {
+  if (isRemovedNode(node)) return;
+  visit(node);
+  walkLive(node.children, visit);
+});
+
+const makeReviewTree = (rawTree, event, savedRules) => {
+  const tree = JSON.parse(JSON.stringify(rawTree || []));
+  const liveIds = new Set();
+  const liveParts = new Set();
+  const changedId = String(event?.IDBOM ?? '');
+  const changeType = event?.ChangeType;
+  walkLive(tree, n => {
+    liveIds.add(String(n.IDBOM));
+    liveParts.add(reviewPN(n.Component));
+    if (String(n.IDBOM) === changedId) {
+      n.__ecnStatus = changeType === 'INSERT' ? 'NEW' : 'MODIFIED';
+    }
+  });
+  const removed = [];
+  const seenOldIds = new Set();
+  const old = event?.OldData || {};
+  const newPN = reviewPN(event?.NewData?.Component || event?.NewData?.BaseMaterial);
+  const oldPN = reviewPN(old.Component || old.BaseMaterial);
+  const oldNodeDeleted = changeType === 'DELETE' ||
+    (changeType === 'UPDATE' && Boolean(oldPN) && newPN !== oldPN);
+  if (oldNodeDeleted && oldPN && (changeType === 'UPDATE' || !liveIds.has(changedId))) {
+    removed.push({ ...old, Component: oldPN, IDBOM: event.IDBOM,
+      MaterialType: old.MaterialType || 'UNKNOWN', children: [],
+      __ecnRemoved: true, __ecnStatus: 'REMOVED',
+      __oldRule: savedRules?.[oldPN] || { scanType: 'IGNORE' },
+      __ecnExplanation: 'Removed BOM record. Read-only. Historical children may be incomplete.' });
+    seenOldIds.add(changedId);
+  }
+  // Extra active old rules no longer represented in the reloaded tree.
+  // Treat as read-only/orphan candidates; we do NOT invent a parent relation.
+  for (const [part, rule] of Object.entries(savedRules || {})) {
+    if (!rule || (rule.scanType === 'IGNORE' && rule.mode !== 'EXTEND')) continue;
+    const rid = String(rule.IDBOM || '');
+    if (liveParts.has(reviewPN(part)) || (rid && liveIds.has(rid))) continue;
+    if (rid && seenOldIds.has(rid)) continue;
+    removed.push({ Component: part, IDBOM: rule.IDBOM || `historic-${part}`,
+      MaterialType: 'UNKNOWN', children: [], __ecnRemoved: true,
+      __ecnStatus: 'OLD RULE MISSING FROM CURRENT TREE', __oldRule: rule,
+      __ecnExplanation: 'Previous active rule absent from loaded current tree. Parent-child relationship cannot be proved using compactRules.' });
+  }
+  // Removed rows are shown separately, never merged with live BOM nodes or
+  // used as operational scan rules. Their children, when known, are locked too.
+  return { tree: [...tree, ...removed], removed, liveIds, liveParts };
+};
+
+const buildFinishPayload = (state, modelNo) => {
+  const { MasterRouting, configRules, scanRulesConfig, configType,
+    outSourcePN, ecnContext, loadedConfigSnapshot, isLoading, isLazyLoading, loadError } = state;
+  if (!ecnContext || reviewPN(ecnContext.targetModel) !== reviewPN(modelNo)) {
+    throw new Error('No matching ECN Review context.');
+  }
+  if (!loadedConfigSnapshot) throw new Error('Original ModelConfig snapshot missing. Reload review.');
+  if (isLoading || Object.values(isLazyLoading).some(Boolean) || loadError) {
+    throw new Error('BOM data incomplete. Reload before Finish Change.');
+  }
+  const validNodes = new Map();
+  const idMap = new Map();
+  const expectedBomRows = [];
+  walkLive(MasterRouting, node => {
+    const part = reviewPN(node.Component);
+    const id = Number(node.IDBOM);
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    validNodes.set(part, true);
+    if (!idMap.has(part)) idMap.set(part, id);
+    if (expectedBomRows.some(row => Number(row.IDBOM) === id)) return;
+    expectedBomRows.push(Object.fromEntries([
+      'IDBOM','BaseMaterial','Component','MaterialType','Level','Unit',
+      'Workcenter','DescComponent','Op'
+    ].map(k => [k, node[k] ?? null])));
+  });
+  if (!expectedBomRows.length) throw new Error('Current BOM review tree is empty.');
+  const compactRules = {};
+  for (const [part, rule] of Object.entries(configRules)) {
+    if (!validNodes.has(part) || (rule.scanType === 'IGNORE' && rule.mode !== 'EXTEND')) continue;
+    compactRules[part] = {
+      ...rule,
+      fixedString: rule.scanType === 'BOX_RULE' && rule.isWildcard ? '' : (rule.fixedString || ''),
+      IDBOM: idMap.get(part) || null
+    };
+  }
+  const mergedScanRules = { ...scanRulesConfig };
+  if (outSourcePN?.trim()) mergedScanRules.outSourcePN = outSourcePN.trim();
+  const user = useAuthStore.getState().user;
+  return {
+    logId: Number(ecnContext.ecnData.LogID),
+    expectedConfig: loadedConfigSnapshot,
+    changeSnapshot: {
+      LogID: ecnContext.ecnData.LogID,
+      IDBOM: ecnContext.ecnData.IDBOM,
+      ChangeType: ecnContext.ecnData.ChangeType,
+      OldData: ecnContext.ecnData.OldData || {},
+      NewData: ecnContext.ecnData.NewData || {}
+    },
+    expectedBomRows,
+    configuration: {
+      type: configType,
+      jsonData: mergedScanRules,
+      routingData: { configType, compactRules, outSourcePN: (outSourcePN || '').trim() },
+      updatedBy: user?.Emp_Name || user?.Emp_Login || 'Unknown'
+    }
+  };
+};
+
 const useModelConfigStore = create((set, get) => ({
   // =====================================
   // 1. DATA CONTAINERS
@@ -88,8 +205,10 @@ const useModelConfigStore = create((set, get) => ({
   loadError: '',
 
   ecnContext: null,
-  setEcnContext: (ecnData, targetModel) => set({ ecnContext: { ecnData, targetModel } }),
-  clearEcnContext: () => set({ ecnContext: null }),
+  ecnReview: null,
+  loadedConfigSnapshot: null,
+  setEcnContext: (ecnData, targetModel) => set({ ecnContext: { ecnData, targetModel }, ecnReview: null, hideIgnored: false }),
+  clearEcnContext: () => set({ ecnContext: null, ecnReview: null }),
 
   configType: 'PACKING', 
   outSourcePN: '',       
@@ -128,7 +247,7 @@ const useModelConfigStore = create((set, get) => ({
   // 2. MANAGER: FETCH TỪ DB HOẶC ERP
   // =====================================
   fetchConfigOrBom: async (partNo) => {
-    set({ isLoading: true, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, isLazyLoading: {}, loadError: '' });
+    set({ isLoading: true, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, isLazyLoading: {}, loadError: '', ecnReview: null, loadedConfigSnapshot: null });
     try {
       let dbRes = null;
       try {
@@ -169,14 +288,32 @@ const useModelConfigStore = create((set, get) => ({
           });
         };
         applySavedRules(rawBom);
-        const hydrated = hydrateRawUoms(rawBom, initialRules);
+        const reviewEvent = get().ecnContext?.targetModel === partNo ? get().ecnContext?.ecnData : null;
+        const review = reviewEvent ? makeReviewTree(rawBom, reviewEvent, savedRules) : null;
+        const treeForUI = review ? review.tree : rawBom;
+        const hydrated = hydrateRawUoms(treeForUI, initialRules);
+        if (review) {
+          // Removed/orphan old RAW rules must not block validation or survive Finish.
+          const actualPns = new Set(review.liveParts);
+          Object.keys(hydrated.updated).forEach(pn => {
+            if (!actualPns.has(pn)) {
+              hydrated.updated[pn] = { ...hydrated.updated[pn], scanType: 'IGNORE' };
+            }
+          });
+        }
 
         set({
           configType: rData.configType || 'PACKING',
           outSourcePN: rData.outSourcePN || dbRes.jsonData?.outSourcePN || '', 
-          MasterRouting: rawBom,
+          MasterRouting: treeForUI,
           BomJSON: rawBom,
           loadError: '',
+          ecnReview: review ? { removed: review.removed, event: reviewEvent } : null,
+          loadedConfigSnapshot: {
+            type: dbRes.type,
+            jsonData: dbRes.jsonData || {},
+            routingData: dbRes.routingData || {}
+          },
           configRules: hydrated.updated,
           rawUomChanges: hydrated.changes,
           scanRulesConfig: dbRes.jsonData || {},
@@ -186,6 +323,9 @@ const useModelConfigStore = create((set, get) => ({
         });
 
       } else {
+        if (get().ecnContext?.targetModel === partNo) {
+          throw new Error('ECN affected ModelConfig no longer exists. Cannot finish this review.');
+        }
         const { configType } = get();
         const initialRules = {};
         const initRules = (nodes, currentLevel = 0) => {
@@ -232,6 +372,7 @@ const useModelConfigStore = create((set, get) => ({
   // 3. LAZY LOAD HALB (VÁ LỖI MẤT CONFIG)
   // =====================================
   lazyLoadHalb: async (halbPartNo, nodeRef) => {
+    if (isRemovedNode(nodeRef)) return;
     set(s => ({ isLazyLoading: { ...s.isLazyLoading, [halbPartNo]: true } }));
     try {
       const res = await bomAPI.getLazyBOM(halbPartNo);
@@ -415,6 +556,7 @@ const useModelConfigStore = create((set, get) => ({
     // FIX LỖI: Thêm tham số currentLevel để biết đang ở tầng nào của BOM
     const traverse = (nodes, currentLevel = 0) => {
       nodes.forEach(node => {
+        if (isRemovedNode(node)) return;
         const config = configRules[node.Component];
         if (!config) return;
 
@@ -446,7 +588,22 @@ const useModelConfigStore = create((set, get) => ({
     set({ scanRulesConfig: rules });
   },
 
+  finishEcnChange: async (partNo) => {
+    const current = get();
+    if (current.ecnReview?.removed?.some(row => row.__ecnStatus === 'OLD RULE MISSING FROM CURRENT TREE')) {
+      throw new Error('Cannot Finish: historical active rules are missing from current BOM tree. Review deleted descendants and routing lineage before saving.');
+    }
+    const issues = rawUomIssues(current.MasterRouting, current.configRules);
+    if (issues.length) throw new Error(`RAW UOM invalid:\n${issues.join('\n')}`);
+    const payload = buildFinishPayload(current, partNo);
+    const result = await modelConfigAPI.finishBOMChange(partNo, payload);
+    if (!result?.success) throw new Error(result?.message || 'Finish BOM Change failed.');
+    get().clearEcnContext();
+    return result;
+  },
+
   saveConfig: async (partNo) => {
+    if (get().ecnContext) throw new Error('BOM Change mode requires Finish Change; standard Save is disabled.');
     const { scanRulesConfig, configType, outSourcePN, configRules, MasterRouting, isLoading, isLazyLoading, loadError } = get();
     if (isLoading || Object.values(isLazyLoading).some(Boolean) || loadError) throw new Error('BOM is not fully loaded. Please resolve loading errors before Save.');
     const issues = rawUomIssues(MasterRouting, configRules);

@@ -7,10 +7,11 @@ import ECNCard from '../components/dashboard/ECNCard';
 // ==========================================
 // 1. DYNAMIC TABLE ROW
 // ==========================================
-const ConfigTableRow = ({ node, depth = 0 }) => {
+const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
   const { configRules, configType, enableScanning, extendAssyGroup, updateFixedString, updateBoxQty, hideIgnored, isLazyLoading, toggleWildcard, updateWildcardLength } = useModelConfigStore();
 
-  const config = configRules[node.Component] || {};
+  const locked = removedAncestor || Boolean(node.__ecnRemoved);
+  const config = locked ? (node.__oldRule || configRules[node.Component] || {}) : (configRules[node.Component] || {});
   const isHalb = node.MaterialType === 'HALB';
   const isFert = node.MaterialType === 'FERT';
   const isRoh  = node.MaterialType === 'ROH';
@@ -28,16 +29,18 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
   }, [config.mode]);
 
   // Ẩn dòng nếu là IGNORE và đang bật toggle
-  if (isIgnored && hideIgnored && depth > 0) return null;
+  if (isIgnored && hideIgnored && depth > 0 && !locked) return null;
 
   let rowBg = 'border-b border-slate-800/50 transition-colors ';
   if (isFert) rowBg += 'bg-emerald-900/10 hover:bg-slate-800/80 ';
   else if (isHalb) rowBg += 'bg-purple-900/10 hover:bg-slate-800/80 ';
   else rowBg += 'hover:bg-slate-800/80 ';
 
-  if (isIgnored) rowBg += 'opacity-40 bg-slate-900/40 grayscale ';
+  if (locked) rowBg += 'bg-rose-950/40 border-rose-700/40 text-rose-100 ';
+  else if (isIgnored) rowBg += 'opacity-40 bg-slate-900/40 grayscale ';
 
   const handleToggleMode = () => {
+    if (locked) return;
     const newMode = config.mode === 'EXTEND' ? 'ENDPOINT' : 'EXTEND';
     extendAssyGroup(node.Component, newMode, node); 
     setIsExpanded(newMode === 'EXTEND');
@@ -61,9 +64,11 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
               'bg-amber-500/20 text-amber-400 border-amber-500/30'
             }`}>{node.MaterialType}</span>
             <span className="font-mono text-[14px] font-semibold text-slate-200 tracking-wide">{node.Component}</span>
+            {locked && <span title={node.__ecnExplanation || 'Parent removed from BOM'} className="text-xs font-black bg-rose-950 text-rose-300 border border-rose-600 rounded px-2 py-1">REMOVED · READ ONLY</span>}
+            {!locked && node.__ecnStatus && <span className="text-xs font-bold bg-amber-900/40 text-amber-300 border border-amber-500/40 rounded px-2 py-0.5">{node.__ecnStatus}</span>}
             
             {isHalb && (
-              <button onClick={handleToggleMode} disabled={isLazyLoading[node.Component]} className={`ml-2 flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-bold tracking-widest uppercase transition-all disabled:opacity-50 ${config.mode === 'EXTEND' ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-purple-600/30 text-purple-300 hover:bg-purple-600/50'}`}>
+              <button onClick={handleToggleMode} disabled={locked || isLazyLoading[node.Component]} className={`ml-2 flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-bold tracking-widest uppercase transition-all disabled:opacity-50 ${config.mode === 'EXTEND' ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-purple-600/30 text-purple-300 hover:bg-purple-600/50'}`}>
                 {isLazyLoading[node.Component] && <Loader2 size={10} className="animate-spin"/>}
                 {config.mode === 'EXTEND' ? 'Shrink' : 'Expand'}
               </button>
@@ -88,7 +93,7 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
 
         {/* COL 4: Scan Role */}
         <td className="py-2 px-4 w-[200px]">
-            <select value={config.scanType} onChange={(e) => enableScanning(node.Component, e.target.value)}
+            <select disabled={locked} value={config.scanType || 'IGNORE'} onChange={(e) => enableScanning(node.Component, e.target.value)}
               className={`bg-slate-900 text-xs rounded border outline-none px-3 py-2.5 w-full font-semibold transition-colors shadow-inner ${config.scanType === 'MAIN_INPUT' ? 'border-blue-500 text-blue-300 bg-blue-900/10' : config.scanType === 'RAW_QTY' ? 'border-amber-500 text-amber-300' : config.scanType === 'OUTPUT_MAIN' ? 'border-emerald-500 text-emerald-300 bg-emerald-900/10' : config.scanType === 'BOX_RULE' ? 'border-purple-500 text-purple-300 bg-purple-900/10' : 'border-slate-800 text-slate-500'}`}>
               {isFert && configType === 'PACKING' && <option value="BOX_RULE">📦 Box Rule (Packing)</option>}
               {isFert && <option value="OUTPUT_MAIN">🌟 Main Output (Finished)</option>}
@@ -113,7 +118,8 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
                      <div className="flex items-center justify-between">
                          <label className="text-[10px] text-orange-400 font-bold flex items-center gap-1.5 cursor-pointer">
                             <input 
-                                type="checkbox" 
+                                type="checkbox"
+                                disabled={locked}
                                 checked={config.isWildcard || false} 
                                 onChange={() => toggleWildcard(node.Component)} 
                                 className="accent-orange-500 w-10 h-10" 
@@ -123,14 +129,15 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
                          
                          <div className="flex items-center gap-1 bg-purple-900/40 border border-purple-500/50 rounded px-2 py-1 shadow-inner">
                           <span className="text-[10px] text-purple-300 uppercase font-bold">QTY/Thùng:</span>
-                          <input type="number" value={config.boxQTY || ''} onChange={(e) => updateBoxQty(node.Component, e.target.value)} className="bg-transparent text-white text-xs w-10 text-center font-mono outline-none font-black"/>
+                          <input disabled={locked} type="number" value={config.boxQTY || ''} onChange={(e) => updateBoxQty(node.Component, e.target.value)} className="bg-transparent text-white text-xs w-10 text-center font-mono outline-none font-black"/>
                         </div>
                      </div>
                      
                      <div className="flex gap-2 items-center">
                          {config.isWildcard ? (
                              <input 
-                                type="number" 
+                                type="number"
+                                disabled={locked}
                                 placeholder="Bỏ trống chiều dài nếu không xác định" 
                                 value={config.wildcardLength || ''} 
                                 onChange={(e) => updateWildcardLength(node.Component, e.target.value)} 
@@ -138,7 +145,8 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
                              />
                          ) : (
                              <input 
-                                type="text" 
+                                type="text"
+                                disabled={locked}
                                 placeholder="Format cố định (VD: BXP-)" 
                                 value={config.fixedString} 
                                 onChange={(e) => updateFixedString(node.Component, e.target.value)} 
@@ -149,7 +157,7 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
                  </div>
               ) : (
                   <div className="w-full flex flex-col gap-1">
-                    <input type="text" placeholder="Format (VD: P/N:)" value={config.fixedString} onChange={(e) => updateFixedString(node.Component, e.target.value)} className="w-full bg-slate-900 border border-slate-600 text-emerald-300 text-sm px-3 py-1.5 rounded font-mono outline-none focus:border-emerald-500" />
+                    <input disabled={locked} type="text" placeholder="Format (VD: P/N:)" value={config.fixedString} onChange={(e) => updateFixedString(node.Component, e.target.value)} className="w-full bg-slate-900 border border-slate-600 text-emerald-300 text-sm px-3 py-1.5 rounded font-mono outline-none focus:border-emerald-500" />
                     {config.scanType === 'OUTPUT_MAIN' && isHalb && configType === 'PACKING' && (
                       <span className="text-xs text-amber-300">Để trống Format để Packing nhập QTY/thùng (mã ảo = PN). Vẫn cần liên kết Assy WO.</span>
                     )}
@@ -165,7 +173,7 @@ const ConfigTableRow = ({ node, depth = 0 }) => {
         </td>
       </tr>
       {isExpanded && node.children?.map((child, idx) => (
-        <ConfigTableRow key={`${child.IDBOM}-${idx}`} node={child} depth={depth + 1} />
+        <ConfigTableRow key={`${child.IDBOM}-${idx}`} node={child} depth={depth + 1} removedAncestor={locked} />
       ))}
     </>
   );
@@ -318,7 +326,7 @@ const ConfigManagerModal = ({ onClose, onLoad }) => {
 };
 
 const ReviewModal = ({ onClose, onSave }) => {
-  const { scanRulesConfig, configType, outSourcePN, setOutSourcePN } = useModelConfigStore();
+  const { scanRulesConfig, configType, outSourcePN, setOutSourcePN, ecnContext } = useModelConfigStore();
 
   const renderCard = (item) => (
     <div className="bg-slate-800/50 border border-slate-700 rounded p-3 flex justify-between items-center shadow-inner">
@@ -399,7 +407,7 @@ const ReviewModal = ({ onClose, onSave }) => {
         <div className="p-5 border-t border-slate-700 bg-slate-900 flex justify-end gap-4 rounded-b-xl">
           <button onClick={onClose} className="px-6 py-2.5 text-slate-400 hover:text-white font-semibold">BACK</button>
           <button onClick={onSave} className="px-8 py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg font-bold text-white shadow-lg shadow-emerald-900/20 transition-transform active:scale-95 flex items-center gap-2">
-            <Save size={20}/> SAVE
+            <Save size={20}/> {ecnContext ? 'SAVE & FINISH CHANGE' : 'SAVE'}
           </button>
         </div>
       </div>
@@ -411,13 +419,14 @@ const ReviewModal = ({ onClose, onSave }) => {
 // 5. MAIN LAYOUT
 // ==========================================
 const BomConfig = ({ onClose }) => {
-  const { MasterRouting, isLoading, loadError, fetchConfigOrBom, parseMasterRoutingToRules, saveConfig, configType, setConfigType, hideIgnored, toggleHideIgnored, globalEcnAlert, acknowledgeGlobalEcn, ecnContext, clearEcnContext } = useModelConfigStore();
+  const { MasterRouting, isLoading, loadError, fetchConfigOrBom, parseMasterRoutingToRules, saveConfig, finishEcnChange, ecnReview, configType, setConfigType, hideIgnored, toggleHideIgnored, globalEcnAlert, acknowledgeGlobalEcn, ecnContext, clearEcnContext } = useModelConfigStore();
   const navigate = useNavigate();
   const [searchPN, setSearchPN] = useState('');
   const [showSandbox, setShowSandbox] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [showManager, setShowManager] = useState(false); 
   const [showEcnReview, setShowEcnReview] = useState(false);
+  const isEcnMode = Boolean(ecnContext?.targetModel);
 
   const handleSearch = () => { if (searchPN.trim()) fetchConfigOrBom(searchPN.trim()); };
   const handleProceed = () => {
@@ -468,8 +477,13 @@ const BomConfig = ({ onClose }) => {
   
   const handleFinalSave = async () => {
     try {
-      await saveConfig(searchPN);
-      alert("Cấu hình Model đã được lưu thành công vào Database!");
+      if (isEcnMode) {
+        const result = await finishEcnChange(searchPN);
+        alert(`Model ${searchPN} đã Finish trong ECN #${result.logId}. Tiến độ: ${result.completed}/${result.total}.`);
+      } else {
+        await saveConfig(searchPN);
+        alert("Cấu hình Model đã được lưu thành công vào Database!");
+      }
       setShowReview(false);
       if(onClose) onClose();
     } catch (error) {
@@ -507,7 +521,7 @@ const BomConfig = ({ onClose }) => {
           </button>
           
           <h2 className="text-xl font-bold text-white flex items-center gap-3">
-            <Layers className="text-blue-500" size={24}/> Routing & Scan Configurator
+            <Layers className="text-blue-500" size={24}/> {isEcnMode ? 'BOM Change Review / Model Config' : 'Routing & Scan Configurator'}
           </h2>
         </div>
 
@@ -558,10 +572,10 @@ const BomConfig = ({ onClose }) => {
             </div>
           )}
 
-          <button onClick={toggleHideIgnored} className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-colors border ${hideIgnored ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/50' : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'}`}>
+          <button onClick={toggleHideIgnored} disabled={isEcnMode} className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-colors border ${hideIgnored ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/50' : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'}`}>
             {hideIgnored ? <EyeOff size={18}/> : <Eye size={18}/>} {hideIgnored ? 'SHOW IGNORE' : 'HIDE IGNORE'}
           </button>
-          <button onClick={() => setShowManager(true)} className="flex items-center gap-2 text-slate-300 bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-lg font-bold transition-colors border border-slate-700 shadow-sm">
+          <button onClick={() => setShowManager(true)} disabled={isEcnMode} className="flex items-center gap-2 text-slate-300 bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-lg font-bold transition-colors border border-slate-700 shadow-sm">
             <FolderOpen size={18}/> LOAD CONFIG
           </button>
           {onClose && <button onClick={onClose} className="text-slate-400 hover:text-white bg-slate-800 p-2 rounded-lg"><X size={20}/></button>}
@@ -572,25 +586,36 @@ const BomConfig = ({ onClose }) => {
         <div className="flex flex-col gap-2">
           <label className="text-[10px] text-slate-400 uppercase tracking-widest font-bold">SELECT PROCESS TYPE</label>
           <div className="flex bg-slate-800 rounded-lg p-1 border border-slate-700/50">
-            <button onClick={() => setConfigType('PACKING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'PACKING' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Box size={16}/> ASSY - PACKING</button>
-            <button onClick={() => setConfigType('MACHINING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'MACHINING' ? 'bg-orange-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Cpu size={16}/> MACHINING</button>
+            <button disabled={isEcnMode} onClick={() => setConfigType('PACKING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'PACKING' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Box size={16}/> ASSY - PACKING</button>
+            <button disabled={isEcnMode} onClick={() => setConfigType('MACHINING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'MACHINING' ? 'bg-orange-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Cpu size={16}/> MACHINING</button>
           </div>
         </div>
 
         <div className="flex-1 max-w-xl flex gap-3">
           <div className="flex-1">
             <label className="text-[10px] text-slate-400 uppercase tracking-widest font-bold block mb-2">LOOK UP A CONFIG</label>
-            <input type="text" placeholder="Nhập Part No..." value={searchPN} onChange={e => setSearchPN(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-sm text-white font-mono outline-none focus:border-blue-500 shadow-inner" />
+            <input readOnly={isEcnMode} type="text" placeholder="Nhập Part No..." value={searchPN} onChange={e => setSearchPN(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-sm text-white font-mono outline-none focus:border-blue-500 shadow-inner" />
           </div>
-          <button onClick={handleSearch} className="bg-blue-600 hover:bg-blue-500 text-white px-6 rounded-lg mt-6 flex items-center gap-2 shadow-lg font-bold transition-all"><Search size={18}/>GET</button>
+          <button disabled={isEcnMode} onClick={handleSearch} className="bg-blue-600 hover:bg-blue-500 text-white px-6 rounded-lg mt-6 flex items-center gap-2 shadow-lg font-bold transition-all"><Search size={18}/>GET</button>
         </div>
 
         <div className="ml-auto flex gap-4 mt-6">
-          <button onClick={() => setShowSandbox(true)} disabled={MasterRouting.length === 0} className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-blue-400 px-6 py-3 rounded-lg flex items-center gap-2 font-bold transition-all shadow-sm"><Wrench size={18}/> FILTER TOOL</button>
-          <button onClick={handleProceed} disabled={MasterRouting.length === 0} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg shadow-emerald-900/20 transition-all"><FileJson size={20}/> GENERATE RULES</button>
+          <button onClick={() => setShowSandbox(true)} disabled={isEcnMode || MasterRouting.length === 0} className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-blue-400 px-6 py-3 rounded-lg flex items-center gap-2 font-bold transition-all shadow-sm"><Wrench size={18}/> FILTER TOOL</button>
+          <button onClick={handleProceed} disabled={MasterRouting.length === 0} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg shadow-emerald-900/20 transition-all"><FileJson size={20}/> {isEcnMode ? 'FINISH CHANGE' : 'GENERATE RULES'}</button>
         </div>
       </div>
 
+      {isEcnMode && (
+        <div className="bg-amber-950/30 border-b border-amber-500/40 px-6 py-3 text-sm text-amber-100">
+          <div className="font-bold">BOM CHANGE REVIEW — ECN #{ecnContext?.ecnData?.LogID} / {ecnContext?.targetModel}</div>
+          <div className="text-xs text-amber-200/80">Mở Config không ACK. REMOVED và mọi children được biết đều Read-only và không tham gia Generate Rules. Chỉ Save & Finish Change thành công mới ACK model này.</div>
+          {ecnReview?.removed?.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+            {ecnReview.removed.map((row, idx) => <span key={`${row.IDBOM}-${idx}`} className="px-2 py-1 border border-rose-600/50 bg-rose-950/50 text-rose-300 rounded font-mono text-xs">{row.Component}: {row.__ecnStatus}</span>)}
+          </div>}
+          {ecnReview?.removed?.some(row => row.__ecnStatus?.startsWith('OLD RULE')) &&
+            <p className="text-rose-200 mt-2 text-xs">Lưu ý: compactRules không chứa đầy đủ các mã IGNORE. Một số child cũ không thể chứng minh quan hệ cha–con chỉ bằng lịch sử hiện có; xem thay đổi trực tiếp trước khi Finish.</p>}
+        </div>
+      )}
       <div className="flex-1 p-6 overflow-auto bg-slate-950 relative">
         {isLoading ? (
            <div className="absolute inset-0 flex items-center justify-center text-blue-400 animate-pulse font-bold text-lg">SCANNING...</div>

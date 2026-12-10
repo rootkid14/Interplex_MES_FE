@@ -28,6 +28,13 @@ export const modelConfigAPI = {
     return response.data;
   },
 
+  // Atomically saves Config + marks exactly this (LogID, ModelNO) done.
+  finishBOMChange: async (modelNo, payload) => {
+    const safe = encodeURIComponent(modelNo);
+    const response = await apiClient.post(`/models/${safe}/finish-bom-change`, payload);
+    return response.data;
+  },
+
   deleteModel: async (modelNo) => {
     const safeModelNo = encodeURIComponent(modelNo);
     const response = await apiClient.delete(`/models/${safeModelNo}`);
