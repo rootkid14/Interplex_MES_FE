@@ -1,0 +1,45 @@
+{
+  "version": "0.3.0-MANUAL-SYNC-STAGING",
+  "original": {
+    "Interplex_MES_BE/app/api/v1/endpoints/dashboardstreaming.py": "cf910fedc29edf8f1a424a65da058d1b5ec0b06394bc73b195431eb30ef83c37",
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": "552251f87651ea6142f9fed82adee65e3357cd0b5e9d00cb68b6e3d1b0cb8dec",
+    "Interplex_MES_BE/app/services/ecn_workflow.py": null,
+    "Interplex_MES_FE/src/api/modelconfigApi.js": "a37b62c058e613d616c9a65c3577a125f4f61a404678c447431cc39a50faa945",
+    "Interplex_MES_FE/src/components/dashboard/ECNCard.jsx": "a683d3d35095785bba3fb57cedc801e7bb02163d611052ce6b96076a48f36c05",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "7be37f4b193fcbae8f4ba4926a9050b49f620c19e5f5ec2ba5e2e5d0dd1b46ac",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "d8976fe0d3bda2e724a9852aa912097a6ae4fe62cf3350ca8d292a59112246b3"
+  },
+  "previous": {
+    "Interplex_MES_BE/app/api/v1/endpoints/dashboardstreaming.py": "afe29e6aadcd9c1e7027fbec2e64b79c297bc01c55dec1be57563984b9a0e6b5",
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": "b3c92aafc5fd9bffb825630be5528517c9517df07f7384585f169373d5e375e4",
+    "Interplex_MES_BE/app/services/ecn_workflow.py": "e3de31c0793c7960cac3388bae68c0afe1b76994ff9d2ab1d4653050443fbbde",
+    "Interplex_MES_FE/src/api/modelconfigApi.js": "9c6d6180a4fb0a8ec11385859f11ed23a40c1ab54080ad4d54263f5c80375384",
+    "Interplex_MES_FE/src/components/dashboard/ECNCard.jsx": "a9dfc905eb6a7622731eda7505abf5c693b0ce6c3ccbb492d4243e0682ff7060",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "cc82f229b794e856979ea4954f8981fea4338cc290fe2d13e4e01e35307ca273",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "b37ea6bf0391a73c1177bffacccf0db771f47b75de80be951f61c0f3a5a81d1d"
+  },
+  "updated": {
+    "Interplex_MES_BE/app/api/v1/endpoints/dashboardstreaming.py": "afe29e6aadcd9c1e7027fbec2e64b79c297bc01c55dec1be57563984b9a0e6b5",
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": "004c11f32a1e4cb1dee3ce79d7ded90401811527e6e6f3375aacb7aa114f3e89",
+    "Interplex_MES_BE/app/services/ecn_workflow.py": "e3de31c0793c7960cac3388bae68c0afe1b76994ff9d2ab1d4653050443fbbde",
+    "Interplex_MES_FE/src/api/modelconfigApi.js": "80d73ff7bf9d598a53552847aff490a4461a34fc44491c67152dc583b00c2399",
+    "Interplex_MES_FE/src/components/dashboard/ECNCard.jsx": "a9dfc905eb6a7622731eda7505abf5c693b0ce6c3ccbb492d4243e0682ff7060",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "0df501256bab731813a9e3ff5f1b3bf6ded35851a060afea864193fe07841590",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "bd5d507fcb68a5ae134cac62c3c7ade0f72c523bef283bfc06d940a240a473c0"
+  },
+  "states": {
+    "Interplex_MES_BE/app/api/v1/endpoints/dashboardstreaming.py": "ALREADY_UPDATED",
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": "V02_MATCH",
+    "Interplex_MES_BE/app/services/ecn_workflow.py": "ALREADY_UPDATED",
+    "Interplex_MES_FE/src/api/modelconfigApi.js": "V02_MATCH",
+    "Interplex_MES_FE/src/components/dashboard/ECNCard.jsx": "ALREADY_UPDATED",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "V02_MATCH",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "V02_MATCH"
+  },
+  "existed": {
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": true,
+    "Interplex_MES_FE/src/api/modelconfigApi.js": true,
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": true,
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": true
+  }
+}

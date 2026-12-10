@@ -192,6 +192,81 @@ const buildFinishPayload = (state, modelNo) => {
   };
 };
 
+
+// A manual comparison has NO access to IPTH_BOM_Change_Queue. Compact rules omit
+// most IGNORE items, so BOM-only items CANNOT be labelled definitely NEW.
+export const describeManualBOM = (tree, savedRules = {}) => {
+  const live = new Set();
+  const idMap = new Map();
+  const counts = { configured: 0, bomOnly: 0, missingActive: 0 };
+  walkLive(tree, node => {
+    const pn = reviewPN(node.Component);
+    live.add(pn);
+    if (!idMap.has(pn)) idMap.set(pn, node.IDBOM);
+    if (Object.prototype.hasOwnProperty.call(savedRules, pn)) {
+      counts.configured += 1;
+    } else {
+      counts.bomOnly += 1;
+      node.__ecnStatus = 'BOM ONLY · HISTORY UNKNOWN';
+    }
+  });
+  for (const [pn, rule] of Object.entries(savedRules)) {
+    if (live.has(reviewPN(pn))) continue;
+    if (rule && (rule.scanType !== 'IGNORE' || rule.mode === 'EXTEND')) {
+      counts.missingActive += 1;
+    }
+  }
+  return { live, idMap, counts };
+};
+
+const buildManualSyncPayload = (state, modelNo) => {
+  const { manualSync, loadedConfigSnapshot, MasterRouting, configRules,
+    scanRulesConfig, configType, outSourcePN, isLoading, isLazyLoading, loadError } = state;
+  if (!manualSync || reviewPN(manualSync.modelNo) !== reviewPN(modelNo)) {
+    throw new Error('Load this Model and click BOM SYNC before saving.');
+  }
+  if (!loadedConfigSnapshot) throw new Error('ModelConfig snapshot missing. Reload BOM SYNC.');
+  if (isLoading || Object.values(isLazyLoading).some(Boolean) || loadError) {
+    throw new Error('BOM is still loading or failed. Reload BOM SYNC.');
+  }
+  const expectedBomRows = [];
+  const byPart = new Map();
+  const byID = new Set();
+  walkLive(MasterRouting, node => {
+    const id = Number(node.IDBOM);
+    if (!Number.isSafeInteger(id) || id <= 0 || byID.has(id)) return;
+    byID.add(id);
+    byPart.set(reviewPN(node.Component), id);
+    expectedBomRows.push(Object.fromEntries([
+      'IDBOM', 'BaseMaterial', 'Component', 'MaterialType', 'Level',
+      'Unit', 'Workcenter', 'DescComponent', 'Op'
+    ].map(field => [field, node[field] ?? null])));
+  });
+  if (!expectedBomRows.length) throw new Error('Current BOM tree is empty. Cannot safely sync.');
+  const compactRules = {};
+  Object.entries(configRules).forEach(([pn, rule]) => {
+    if (!byPart.has(pn) || (rule.scanType === 'IGNORE' && rule.mode !== 'EXTEND')) return;
+    compactRules[pn] = {
+      ...rule,
+      fixedString: rule.scanType === 'BOX_RULE' && rule.isWildcard ? '' : (rule.fixedString || ''),
+      IDBOM: byPart.get(pn)
+    };
+  });
+  const merged = { ...scanRulesConfig };
+  if (outSourcePN && outSourcePN.trim()) merged.outSourcePN = outSourcePN.trim();
+  const currentUser = useAuthStore.getState().user;
+  return {
+    expectedConfig: loadedConfigSnapshot,
+    expectedBomRows,
+    configuration: {
+      type: configType,
+      jsonData: merged,
+      routingData: { configType, compactRules, outSourcePN: (outSourcePN || '').trim() },
+      updatedBy: currentUser?.Emp_Name || currentUser?.Emp_Login || 'Unknown'
+    }
+  };
+};
+
 const useModelConfigStore = create((set, get) => ({
   // =====================================
   // 1. DATA CONTAINERS
@@ -207,7 +282,9 @@ const useModelConfigStore = create((set, get) => ({
   ecnContext: null,
   ecnReview: null,
   loadedConfigSnapshot: null,
-  setEcnContext: (ecnData, targetModel) => set({ ecnContext: { ecnData, targetModel }, ecnReview: null, hideIgnored: false }),
+  manualSync: null,
+  loadedModelNo: '',
+  setEcnContext: (ecnData, targetModel) => set({ ecnContext: { ecnData, targetModel }, ecnReview: null, manualSync: null, hideIgnored: false }),
   clearEcnContext: () => set({ ecnContext: null, ecnReview: null }),
 
   configType: 'PACKING', 
@@ -246,8 +323,9 @@ const useModelConfigStore = create((set, get) => ({
   // =====================================
   // 2. MANAGER: FETCH TỪ DB HOẶC ERP
   // =====================================
-  fetchConfigOrBom: async (partNo) => {
-    set({ isLoading: true, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, isLazyLoading: {}, loadError: '', ecnReview: null, loadedConfigSnapshot: null });
+  fetchConfigOrBom: async (partNo, options = {}) => {
+    const manual = Boolean(options.manual) && !get().ecnContext;
+    set({ isLoading: true, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, isLazyLoading: {}, loadError: '', ecnReview: null, loadedConfigSnapshot: null, manualSync: null, loadedModelNo: '' });
     try {
       let dbRes = null;
       try {
@@ -289,7 +367,8 @@ const useModelConfigStore = create((set, get) => ({
         };
         applySavedRules(rawBom);
         const reviewEvent = get().ecnContext?.targetModel === partNo ? get().ecnContext?.ecnData : null;
-        const review = reviewEvent ? makeReviewTree(rawBom, reviewEvent, savedRules) : null;
+        const review = (reviewEvent || manual) ? makeReviewTree(rawBom, reviewEvent, savedRules) : null;
+        const manualDetails = manual ? describeManualBOM(review.tree, savedRules) : null;
         const treeForUI = review ? review.tree : rawBom;
         const hydrated = hydrateRawUoms(treeForUI, initialRules);
         if (review) {
@@ -308,7 +387,13 @@ const useModelConfigStore = create((set, get) => ({
           MasterRouting: treeForUI,
           BomJSON: rawBom,
           loadError: '',
-          ecnReview: review ? { removed: review.removed, event: reviewEvent } : null,
+          ecnReview: reviewEvent ? { removed: review.removed, event: reviewEvent } : null,
+          manualSync: manual ? {
+            modelNo: partNo,
+            missing: review.removed,
+            counts: manualDetails.counts
+          } : null,
+          loadedModelNo: partNo,
           loadedConfigSnapshot: {
             type: dbRes.type,
             jsonData: dbRes.jsonData || {},
@@ -323,6 +408,7 @@ const useModelConfigStore = create((set, get) => ({
         });
 
       } else {
+        if (manual) throw new Error('No saved ModelConfig found. Create the configuration normally before using BOM SYNC.');
         if (get().ecnContext?.targetModel === partNo) {
           throw new Error('ECN affected ModelConfig no longer exists. Cannot finish this review.');
         }
@@ -360,7 +446,7 @@ const useModelConfigStore = create((set, get) => ({
         
         initRules(rawBom);
         const hydrated = hydrateRawUoms(rawBom, initialRules);
-        set({ BomJSON: rawBom, MasterRouting: rawBom, configRules: hydrated.updated, rawUomChanges: [], savedCompactRules: null, isLoading: false, globalEcnAlert: {hasAlert: false, message: ""} });
+        set({ BomJSON: rawBom, MasterRouting: rawBom, configRules: hydrated.updated, rawUomChanges: [], savedCompactRules: null, loadedModelNo: partNo, isLoading: false, globalEcnAlert: {hasAlert: false, message: ""} });
       }
     } catch (e) {
       console.error("Error loading data:", e);
@@ -588,6 +674,31 @@ const useModelConfigStore = create((set, get) => ({
     set({ scanRulesConfig: rules });
   },
 
+
+  // Manual BOM SYNC intentionally bypasses ECN/ACK. The last saved config is
+  // reloaded to avoid silently mixing in unsaved edits from the current screen.
+  startManualBomSync: async (modelNo) => {
+    if (get().ecnContext) throw new Error('Exit ECN mode before using manual BOM SYNC.');
+    if (!reviewPN(modelNo) || reviewPN(get().loadedModelNo) !== reviewPN(modelNo)) {
+      throw new Error('Load a saved ModelConfig with GET / LOAD CONFIG before BOM SYNC.');
+    }
+    await get().fetchConfigOrBom(modelNo, { manual: true });
+    if (get().loadError) throw new Error(get().loadError);
+    if (!get().manualSync) throw new Error('BOM SYNC did not produce a review.');
+    return get().manualSync;
+  },
+  cancelManualBomSync: () => set({ manualSync: null }),
+  finishManualBomSync: async (modelNo) => {
+    const current = get();
+    const issues = rawUomIssues(current.MasterRouting, current.configRules);
+    if (issues.length) throw new Error(`RAW UOM invalid:\n${issues.join('\n')}`);
+    const payload = buildManualSyncPayload(current, modelNo);
+    const result = await modelConfigAPI.finishManualBomSync(modelNo, payload);
+    if (!result?.success) throw new Error(result?.message || 'Manual BOM SYNC failed.');
+    set({ manualSync: null });
+    return result;
+  },
+
   finishEcnChange: async (partNo) => {
     const current = get();
     if (current.ecnReview?.removed?.some(row => row.__ecnStatus === 'OLD RULE MISSING FROM CURRENT TREE')) {
@@ -603,7 +714,7 @@ const useModelConfigStore = create((set, get) => ({
   },
 
   saveConfig: async (partNo) => {
-    if (get().ecnContext) throw new Error('BOM Change mode requires Finish Change; standard Save is disabled.');
+    if (get().ecnContext || get().manualSync) throw new Error('Use Finish Change / Save BOM SYNC in review mode; normal Save is disabled.');
     const { scanRulesConfig, configType, outSourcePN, configRules, MasterRouting, isLoading, isLazyLoading, loadError } = get();
     if (isLoading || Object.values(isLazyLoading).some(Boolean) || loadError) throw new Error('BOM is not fully loaded. Please resolve loading errors before Save.');
     const issues = rawUomIssues(MasterRouting, configRules);

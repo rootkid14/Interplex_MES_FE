@@ -35,6 +35,13 @@ export const modelConfigAPI = {
     return response.data;
   },
 
+  // Manual review saves config only. It never updates the BOM Change queue.
+  finishManualBomSync: async (modelNo, payload) => {
+    const safe = encodeURIComponent(modelNo);
+    const response = await apiClient.post(`/models/${safe}/manual-bom-sync`, payload);
+    return response.data;
+  },
+
   deleteModel: async (modelNo) => {
     const safeModelNo = encodeURIComponent(modelNo);
     const response = await apiClient.delete(`/models/${safeModelNo}`);

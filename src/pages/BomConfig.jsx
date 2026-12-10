@@ -3,6 +3,24 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, FileJson, ChevronDown, Package, Layers, Settings2, Save, X, Search, Wrench, CheckCircle2, Box, Cpu, Plus, Trash2, Play, Link as LinkIcon, Filter, AlertCircle, FolderOpen, Download, EyeOff, Eye, BellRing, Loader2 } from 'lucide-react';
 import useModelConfigStore, { rawUomIssues } from '../store/ModelConfigStore';
 import ECNCard from '../components/dashboard/ECNCard';
+import { modelConfigAPI } from '../api/modelconfigApi';
+
+const downloadConfigBackup = (pn, payload) => {
+  const blob = new Blob([JSON.stringify({
+    modelNo: pn, exportedAt: new Date().toISOString(),
+    configuration: payload
+  }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `ModelConfig_${pn.replace(/[^A-Za-z0-9_-]/g, '_')}_backup.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+};
+
+
 
 // ==========================================
 // 1. DYNAMIC TABLE ROW
@@ -64,7 +82,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
               'bg-amber-500/20 text-amber-400 border-amber-500/30'
             }`}>{node.MaterialType}</span>
             <span className="font-mono text-[14px] font-semibold text-slate-200 tracking-wide">{node.Component}</span>
-            {locked && <span title={node.__ecnExplanation || 'Parent removed from BOM'} className="text-xs font-black bg-rose-950 text-rose-300 border border-rose-600 rounded px-2 py-1">REMOVED · READ ONLY</span>}
+            {locked && <span title={node.__ecnExplanation || 'Missing from current expanded BOM. Read only.'} className="text-xs font-black bg-rose-950 text-rose-300 border border-rose-600 rounded px-2 py-1">REMOVED · READ ONLY</span>}
             {!locked && node.__ecnStatus && <span className="text-xs font-bold bg-amber-900/40 text-amber-300 border border-amber-500/40 rounded px-2 py-0.5">{node.__ecnStatus}</span>}
             
             {isHalb && (
@@ -282,8 +300,16 @@ const ConfigManagerModal = ({ onClose, onLoad }) => {
   useEffect(() => { fetchAllSavedConfigs(); }, []);
 
   const handleDelete = async (pn) => {
-    if(window.confirm(`Xóa cấu hình của ${pn}?`)) {
+    const typed = window.prompt(`DELETE CONFIG ${pn}\nNhập chính xác mã ${pn} để xác nhận xóa. Hệ thống sẽ tải bản JSON backup trước khi xóa.`);
+    if (typed !== pn) return;
+    try {
+      const saved = await modelConfigAPI.getModelByNo(pn);
+      if (!saved || !saved.id) throw new Error('Config no longer exists');
+      downloadConfigBackup(pn, saved);
+      if (!window.confirm(`Đã yêu cầu tải backup JSON của ${pn}.\nXóa vĩnh viễn cấu hình hiện tại? Việc này không ACK BOM Change.`)) return;
       await deleteSavedConfig(pn);
+    } catch (error) {
+      alert(error?.response?.data?.detail || error?.message || 'Cannot delete Config');
     }
   };
 
@@ -326,7 +352,7 @@ const ConfigManagerModal = ({ onClose, onLoad }) => {
 };
 
 const ReviewModal = ({ onClose, onSave }) => {
-  const { scanRulesConfig, configType, outSourcePN, setOutSourcePN, ecnContext } = useModelConfigStore();
+  const { scanRulesConfig, configType, outSourcePN, setOutSourcePN, ecnContext, manualSync } = useModelConfigStore();
 
   const renderCard = (item) => (
     <div className="bg-slate-800/50 border border-slate-700 rounded p-3 flex justify-between items-center shadow-inner">
@@ -407,7 +433,7 @@ const ReviewModal = ({ onClose, onSave }) => {
         <div className="p-5 border-t border-slate-700 bg-slate-900 flex justify-end gap-4 rounded-b-xl">
           <button onClick={onClose} className="px-6 py-2.5 text-slate-400 hover:text-white font-semibold">BACK</button>
           <button onClick={onSave} className="px-8 py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg font-bold text-white shadow-lg shadow-emerald-900/20 transition-transform active:scale-95 flex items-center gap-2">
-            <Save size={20}/> {ecnContext ? 'SAVE & FINISH CHANGE' : 'SAVE'}
+            <Save size={20}/> {ecnContext ? 'SAVE & FINISH CHANGE' : manualSync ? 'SAVE BOM SYNC' : 'SAVE'}
           </button>
         </div>
       </div>
@@ -419,7 +445,7 @@ const ReviewModal = ({ onClose, onSave }) => {
 // 5. MAIN LAYOUT
 // ==========================================
 const BomConfig = ({ onClose }) => {
-  const { MasterRouting, isLoading, loadError, fetchConfigOrBom, parseMasterRoutingToRules, saveConfig, finishEcnChange, ecnReview, configType, setConfigType, hideIgnored, toggleHideIgnored, globalEcnAlert, acknowledgeGlobalEcn, ecnContext, clearEcnContext } = useModelConfigStore();
+  const { MasterRouting, isLoading, loadError, fetchConfigOrBom, parseMasterRoutingToRules, saveConfig, finishEcnChange, startManualBomSync, finishManualBomSync, manualSync, loadedModelNo, loadedConfigSnapshot, ecnReview, configType, setConfigType, hideIgnored, toggleHideIgnored, globalEcnAlert, acknowledgeGlobalEcn, ecnContext, clearEcnContext } = useModelConfigStore();
   const navigate = useNavigate();
   const [searchPN, setSearchPN] = useState('');
   const [showSandbox, setShowSandbox] = useState(false);
@@ -429,6 +455,31 @@ const BomConfig = ({ onClose }) => {
   const isEcnMode = Boolean(ecnContext?.targetModel);
 
   const handleSearch = () => { if (searchPN.trim()) fetchConfigOrBom(searchPN.trim()); };
+  const handleManualSync = async () => {
+    if (!searchPN.trim() || searchPN.trim() !== loadedModelNo) {
+      alert('Load a saved Config first.'); return;
+    }
+    if (!window.confirm('BOM SYNC sẽ reload cấu hình đã lưu và BOM mới nhất. Những sửa đổi chưa Save trên màn hình sẽ bị bỏ. Tiếp tục?')) return;
+    try { await startManualBomSync(searchPN.trim()); }
+    catch (error) { alert(error?.response?.data?.detail || error?.message || 'BOM SYNC failed'); }
+  };
+  const handleDeleteCurrent = async () => {
+    const pn = searchPN.trim();
+    if (!pn || pn !== loadedModelNo || isEcnMode || isLoading) return;
+    const typed = window.prompt(`XÓA CONFIG ${pn}\nNhập chính xác PN để xác nhận. Hệ thống sẽ tải JSON backup trước khi xóa.`);
+    if (typed !== pn) return;
+    try {
+      const saved = await modelConfigAPI.getModelByNo(pn);
+      if (!saved || !saved.id) throw new Error('Config does not exist');
+      downloadConfigBackup(pn, saved);
+      if (!window.confirm(`Backup đã được yêu cầu tải về. Xóa vĩnh viễn Config ${pn}? (Không ACK BOM Change)`)) return;
+      await useModelConfigStore.getState().deleteSavedConfig(pn);
+      await fetchConfigOrBom(pn);
+      alert(`Config ${pn} đã xóa. Bạn có thể tạo lại từ BOM hiện tại.`);
+    } catch (error) {
+      alert(error?.response?.data?.detail || error?.message || 'Delete failed');
+    }
+  };
   const handleProceed = () => {
     const { MasterRouting: currentBom, configRules: currentRules, rawUomChanges } = useModelConfigStore.getState();
     const issues = rawUomIssues(currentBom, currentRules);
@@ -446,6 +497,14 @@ const BomConfig = ({ onClose }) => {
     
     // 2. Lấy bộ Rules TƯƠI NHẤT vừa được parse từ Store (Tránh lỗi bất đồng bộ của React)
     const { scanRulesConfig } = useModelConfigStore.getState();
+    if (manualSync && loadedConfigSnapshot?.jsonData) {
+      for (const key of ['outputMain', 'boxRule']) {
+        if (loadedConfigSnapshot.jsonData[key] && !scanRulesConfig[key]) {
+          alert(`Cannot save BOM SYNC: previously configured ${key} is now missing. Configure a valid replacement or recreate the Config.`);
+          return;
+        }
+      }
+    }
 
     // 3. TẬP HỢP DANH SÁCH CÁC MÃ BỊ LỖI (Bỏ trống Format)
     // - Lọc các Main Inputs thiếu Format
@@ -480,6 +539,10 @@ const BomConfig = ({ onClose }) => {
       if (isEcnMode) {
         const result = await finishEcnChange(searchPN);
         alert(`Model ${searchPN} đã Finish trong ECN #${result.logId}. Tiến độ: ${result.completed}/${result.total}.`);
+      } else if (manualSync) {
+        const result = await finishManualBomSync(searchPN);
+        alert(`BOM SYNC đã lưu ${searchPN}. Không thay đổi trạng thái ECN.`);
+        await fetchConfigOrBom(searchPN);
       } else {
         await saveConfig(searchPN);
         alert("Cấu hình Model đã được lưu thành công vào Database!");
@@ -521,7 +584,7 @@ const BomConfig = ({ onClose }) => {
           </button>
           
           <h2 className="text-xl font-bold text-white flex items-center gap-3">
-            <Layers className="text-blue-500" size={24}/> {isEcnMode ? 'BOM Change Review / Model Config' : 'Routing & Scan Configurator'}
+            <Layers className="text-blue-500" size={24}/> {isEcnMode ? 'BOM Change Review / Model Config' : manualSync ? 'Manual BOM SYNC / Model Config' : 'Routing & Scan Configurator'}
           </h2>
         </div>
 
@@ -575,6 +638,8 @@ const BomConfig = ({ onClose }) => {
           <button onClick={toggleHideIgnored} disabled={isEcnMode} className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-colors border ${hideIgnored ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/50' : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'}`}>
             {hideIgnored ? <EyeOff size={18}/> : <Eye size={18}/>} {hideIgnored ? 'SHOW IGNORE' : 'HIDE IGNORE'}
           </button>
+          <button onClick={handleManualSync} disabled={isEcnMode || isLoading || !loadedModelNo || !loadedConfigSnapshot || searchPN.trim() !== loadedModelNo} title="Compare current saved Config with live BOM (without ECN log)" className="flex items-center gap-2 px-4 py-2 rounded-lg font-bold border border-cyan-500/50 bg-cyan-950/40 text-cyan-200 hover:bg-cyan-900/60 disabled:opacity-40"><Layers size={18}/> BOM SYNC</button>
+          <button onClick={handleDeleteCurrent} disabled={isEcnMode || isLoading || !loadedModelNo || !loadedConfigSnapshot || searchPN.trim() !== loadedModelNo} title="Backup and delete saved ModelConfig" className="flex items-center gap-2 px-4 py-2 rounded-lg font-bold border border-rose-800/70 bg-rose-950/30 text-rose-300 hover:bg-rose-900/60 disabled:opacity-40"><Trash2 size={17}/> DELETE CONFIG</button>
           <button onClick={() => setShowManager(true)} disabled={isEcnMode} className="flex items-center gap-2 text-slate-300 bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-lg font-bold transition-colors border border-slate-700 shadow-sm">
             <FolderOpen size={18}/> LOAD CONFIG
           </button>
@@ -586,8 +651,8 @@ const BomConfig = ({ onClose }) => {
         <div className="flex flex-col gap-2">
           <label className="text-[10px] text-slate-400 uppercase tracking-widest font-bold">SELECT PROCESS TYPE</label>
           <div className="flex bg-slate-800 rounded-lg p-1 border border-slate-700/50">
-            <button disabled={isEcnMode} onClick={() => setConfigType('PACKING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'PACKING' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Box size={16}/> ASSY - PACKING</button>
-            <button disabled={isEcnMode} onClick={() => setConfigType('MACHINING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'MACHINING' ? 'bg-orange-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Cpu size={16}/> MACHINING</button>
+            <button disabled={isEcnMode || Boolean(manualSync)} onClick={() => setConfigType('PACKING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'PACKING' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Box size={16}/> ASSY - PACKING</button>
+            <button disabled={isEcnMode || Boolean(manualSync)} onClick={() => setConfigType('MACHINING')} className={`px-5 py-2.5 rounded-md text-sm font-bold flex items-center gap-2 transition-all ${configType === 'MACHINING' ? 'bg-orange-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}><Cpu size={16}/> MACHINING</button>
           </div>
         </div>
 
@@ -600,11 +665,19 @@ const BomConfig = ({ onClose }) => {
         </div>
 
         <div className="ml-auto flex gap-4 mt-6">
-          <button onClick={() => setShowSandbox(true)} disabled={isEcnMode || MasterRouting.length === 0} className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-blue-400 px-6 py-3 rounded-lg flex items-center gap-2 font-bold transition-all shadow-sm"><Wrench size={18}/> FILTER TOOL</button>
-          <button onClick={handleProceed} disabled={MasterRouting.length === 0} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg shadow-emerald-900/20 transition-all"><FileJson size={20}/> {isEcnMode ? 'FINISH CHANGE' : 'GENERATE RULES'}</button>
+          <button onClick={() => setShowSandbox(true)} disabled={isEcnMode || Boolean(manualSync) || MasterRouting.length === 0} className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-blue-400 px-6 py-3 rounded-lg flex items-center gap-2 font-bold transition-all shadow-sm"><Wrench size={18}/> FILTER TOOL</button>
+          <button onClick={handleProceed} disabled={MasterRouting.length === 0} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg shadow-emerald-900/20 transition-all"><FileJson size={20}/> {isEcnMode ? 'FINISH CHANGE' : manualSync ? 'REVIEW & SAVE SYNC' : 'GENERATE RULES'}</button>
         </div>
       </div>
 
+      {manualSync && !isEcnMode && (
+        <div className="bg-cyan-950/30 border-b border-cyan-500/30 px-6 py-3 text-sm text-cyan-100">
+          <div className="font-bold">MANUAL BOM SYNC — {manualSync.modelNo} · NO ECN / NO ACK</div>
+          <div className="text-xs text-cyan-200/80 mt-1">BOM-only items are NOT necessarily new: IGNORE history is not saved. Missing active rules are shown locked and excluded from next generated rules. Confirm the current BOM and output rules before Save.</div>
+          <div className="text-xs mt-2 font-mono">Configured: {manualSync.counts.configured} · BOM only / history unknown: {manualSync.counts.bomOnly} · Missing active / review removal: {manualSync.counts.missingActive}</div>
+          {manualSync.missing.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{manualSync.missing.map((row, idx) => <span key={`${row.IDBOM}-${idx}`} className="text-xs font-mono px-2 py-1 rounded border border-rose-700 text-rose-200 bg-rose-950/50">{row.Component} · MISSING FROM LOADED BOM</span>)}</div>}
+        </div>
+      )}
       {isEcnMode && (
         <div className="bg-amber-950/30 border-b border-amber-500/40 px-6 py-3 text-sm text-amber-100">
           <div className="font-bold">BOM CHANGE REVIEW — ECN #{ecnContext?.ecnData?.LogID} / {ecnContext?.targetModel}</div>
