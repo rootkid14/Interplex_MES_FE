@@ -89,6 +89,13 @@ const walkLive = (nodes, visit) => (nodes || []).forEach(node => {
   walkLive(node.children, visit);
 });
 
+// Change metadata is UI-only. Do not add these markers to saved Config JSON.
+export const summarizeEcnFields = (oldData = {}, newData = {}) => {
+  const fields = ['Component','BaseMaterial','MaterialType','Unit','DescComponent',
+    'Workcenter','Department','Per','Op'];
+  return fields.filter(field => String(oldData?.[field] ?? '') !== String(newData?.[field] ?? ''));
+};
+
 const makeReviewTree = (rawTree, event, savedRules) => {
   const tree = JSON.parse(JSON.stringify(rawTree || []));
   const liveIds = new Set();
@@ -100,6 +107,9 @@ const makeReviewTree = (rawTree, event, savedRules) => {
     liveParts.add(reviewPN(n.Component));
     if (String(n.IDBOM) === changedId) {
       n.__ecnStatus = changeType === 'INSERT' ? 'NEW' : 'MODIFIED';
+      n.__ecnOldData = event?.OldData || {};
+      n.__ecnDiffFields = changeType === 'UPDATE'
+        ? summarizeEcnFields(event?.OldData, event?.NewData) : [];
     }
   });
   const removed = [];
@@ -284,6 +294,7 @@ const useModelConfigStore = create((set, get) => ({
   loadedConfigSnapshot: null,
   manualSync: null,
   loadedModelNo: '',
+  hasUnsavedConfigEdits: false,
   setEcnContext: (ecnData, targetModel) => set({ ecnContext: { ecnData, targetModel }, ecnReview: null, manualSync: null, hideIgnored: false }),
   clearEcnContext: () => set({ ecnContext: null, ecnReview: null }),
 
@@ -305,7 +316,7 @@ const useModelConfigStore = create((set, get) => ({
   ],
 
   setConfigType: (type) => set({ configType: type, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, loadError: '' }),
-  setOutSourcePN: (pn) => set({ outSourcePN: pn }),
+  setOutSourcePN: (pn) => set({ outSourcePN: pn, hasUnsavedConfigEdits: true }),
   toggleHideIgnored: () => set(s => ({ hideIgnored: !s.hideIgnored })),
   acknowledgeGlobalEcn: () => set({ globalEcnAlert: { hasAlert: false, message: "" } }),
   setSandboxRules: (rules) => set({ sandboxRules: rules }),
@@ -313,11 +324,11 @@ const useModelConfigStore = create((set, get) => ({
     const previous = s.configRules[partNo] || {};
     const enabled = !previous.isWildcard;
     // Wildcard and fixed-string restrictions are mutually exclusive.
-    return { configRules: { ...s.configRules, [partNo]: {
+    return { hasUnsavedConfigEdits: true, configRules: { ...s.configRules, [partNo]: {
       ...previous, isWildcard: enabled, fixedString: enabled ? '' : (previous.fixedString || '')
     } } };
   }),
-  updateWildcardLength: (partNo, len) => set(s => ({ configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], wildcardLength: len } } })),
+  updateWildcardLength: (partNo, len) => set(s => ({ hasUnsavedConfigEdits: true, configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], wildcardLength: len } } })),
 
 
   // =====================================
@@ -325,7 +336,7 @@ const useModelConfigStore = create((set, get) => ({
   // =====================================
   fetchConfigOrBom: async (partNo, options = {}) => {
     const manual = Boolean(options.manual) && !get().ecnContext;
-    set({ isLoading: true, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, isLazyLoading: {}, loadError: '', ecnReview: null, loadedConfigSnapshot: null, manualSync: null, loadedModelNo: '' });
+    set({ isLoading: true, MasterRouting: [], BomJSON: [], configRules: {}, scanRulesConfig: {}, savedCompactRules: null, isLazyLoading: {}, loadError: '', ecnReview: null, loadedConfigSnapshot: null, manualSync: null, loadedModelNo: '', hasUnsavedConfigEdits: false });
     try {
       let dbRes = null;
       try {
@@ -528,7 +539,7 @@ const useModelConfigStore = create((set, get) => ({
     }
   },
 
-  setRole: (partNo, role) => set(s => ({ configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], role } } })),
+  setRole: (partNo, role) => set(s => ({ hasUnsavedConfigEdits: true, configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], role } } })),
   enableScanning: (partNo, scanType) => set(s => {
     const matching = [];
     const walk = (nodes) => (nodes || []).forEach(n => {
@@ -537,16 +548,17 @@ const useModelConfigStore = create((set, get) => ({
     });
     walk(s.MasterRouting);
     const unique = [...new Set(matching.filter(Boolean))];
-    return { configRules: { ...s.configRules, [partNo]: {
+    return { hasUnsavedConfigEdits: true, configRules: { ...s.configRules, [partNo]: {
       ...s.configRules[partNo], scanType,
       expected_uom: scanType === 'RAW_QTY' && unique.length === 1 ? unique[0] : ''
     } } };
   }),
-  updateFixedString: (partNo, str) => set(s => ({ configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], fixedString: str } } })),
-  updateBoxQty: (partNo, qty) => set(s => ({ configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], boxQTY: qty } } })),
+  updateFixedString: (partNo, str) => set(s => ({ hasUnsavedConfigEdits: true, configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], fixedString: str } } })),
+  updateBoxQty: (partNo, qty) => set(s => ({ hasUnsavedConfigEdits: true, configRules: { ...s.configRules, [partNo]: { ...s.configRules[partNo], boxQTY: qty } } })),
   
   extendAssyGroup: (partNo, mode, node) => {
     set((state) => ({
+      hasUnsavedConfigEdits: true,
       configRules: { 
         ...state.configRules, 
         [partNo]: { ...state.configRules[partNo], mode, scanType: mode === 'EXTEND' ? 'IGNORE' : 'MAIN_INPUT' } 
@@ -619,7 +631,7 @@ const useModelConfigStore = create((set, get) => ({
     };
 
     scanTree(MasterRouting);
-    set({ configRules: newRules });
+    set({ configRules: newRules, hasUnsavedConfigEdits: true });
     return matchCount;
   },
 
@@ -696,6 +708,26 @@ const useModelConfigStore = create((set, get) => ({
     const result = await modelConfigAPI.finishManualBomSync(modelNo, payload);
     if (!result?.success) throw new Error(result?.message || 'Manual BOM SYNC failed.');
     set({ manualSync: null });
+    return result;
+  },
+
+  confirmEcnNoConfigImpact: async (partNo) => {
+    const state = get();
+    if (!state.ecnContext || reviewPN(state.ecnContext.targetModel) !== reviewPN(partNo) ||
+        state.hasUnsavedConfigEdits || !state.loadedConfigSnapshot || state.isLoading || state.loadError) {
+      throw new Error('Reload ECN review before confirming no impact.');
+    }
+    const event = state.ecnContext.ecnData;
+    const result = await modelConfigAPI.confirmNoConfigImpact(partNo, {
+      logId: Number(event.LogID),
+      expectedConfig: state.loadedConfigSnapshot,
+      changeSnapshot: {
+        LogID: event.LogID, IDBOM: event.IDBOM, ChangeType: event.ChangeType,
+        OldData: event.OldData || {}, NewData: event.NewData || {}
+      }
+    });
+    if (!result?.success) throw new Error(result?.message || 'No-impact review failed');
+    get().clearEcnContext();
     return result;
   },
 

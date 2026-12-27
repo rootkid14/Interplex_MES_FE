@@ -35,6 +35,13 @@ export const modelConfigAPI = {
     return response.data;
   },
 
+  // Confirmation only: no ModelConfigs write, no Generate Rules.
+  confirmNoConfigImpact: async (modelNo, payload) => {
+    const safe = encodeURIComponent(modelNo);
+    const response = await apiClient.post(`/models/${safe}/confirm-no-config-impact`, payload);
+    return response.data;
+  },
+
   // Manual review saves config only. It never updates the BOM Change queue.
   finishManualBomSync: async (modelNo, payload) => {
     const safe = encodeURIComponent(modelNo);

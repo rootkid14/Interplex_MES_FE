@@ -34,6 +34,8 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
   const isFert = node.MaterialType === 'FERT';
   const isRoh  = node.MaterialType === 'ROH';
   const isIgnored = config.scanType === 'IGNORE';
+  const modifiedFields = Array.isArray(node.__ecnDiffFields) ? node.__ecnDiffFields : [];
+  const oldBOM = node.__ecnOldData || {};
   
   
   // VÁ LỖI 1: Tự động mở rộng UI nếu node được load từ DB có cờ là EXTEND
@@ -55,6 +57,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
   else rowBg += 'hover:bg-slate-800/80 ';
 
   if (locked) rowBg += 'bg-rose-950/40 border-rose-700/40 text-rose-100 ';
+  else if (node.__ecnStatus === 'MODIFIED' || node.__ecnStatus === 'NEW') rowBg += 'bg-amber-950/30 border-l-4 border-l-amber-400 ';
   else if (isIgnored) rowBg += 'opacity-40 bg-slate-900/40 grayscale ';
 
   const handleToggleMode = () => {
@@ -84,6 +87,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
             <span className="font-mono text-[14px] font-semibold text-slate-200 tracking-wide">{node.Component}</span>
             {locked && <span title={node.__ecnExplanation || 'Missing from current expanded BOM. Read only.'} className="text-xs font-black bg-rose-950 text-rose-300 border border-rose-600 rounded px-2 py-1">REMOVED · READ ONLY</span>}
             {!locked && node.__ecnStatus && <span className="text-xs font-bold bg-amber-900/40 text-amber-300 border border-amber-500/40 rounded px-2 py-0.5">{node.__ecnStatus}</span>}
+            {modifiedFields.length > 0 && <span title={modifiedFields.join(', ')} className="text-xs text-amber-300 font-bold">Changed: {modifiedFields.join(', ')}</span>}
             
             {isHalb && (
               <button onClick={handleToggleMode} disabled={locked || isLazyLoading[node.Component]} className={`ml-2 flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-bold tracking-widest uppercase transition-all disabled:opacity-50 ${config.mode === 'EXTEND' ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-purple-600/30 text-purple-300 hover:bg-purple-600/50'}`}>
@@ -96,15 +100,18 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
 
         {/* COL 2: Description */}
         <td className="py-3 px-4">
-           <span className="text-sm font-semibold text-sky-300 line-clamp-2 w-[200px]" title={node.DescComponent}>{node.DescComponent}</span>
+           <span className={`text-sm font-semibold line-clamp-2 w-[200px] ${modifiedFields.includes('DescComponent') ? 'text-amber-200 bg-amber-800/30 rounded px-1' : 'text-sky-300'}`} title={node.DescComponent}>{node.DescComponent}</span>
+           {modifiedFields.includes('DescComponent') && <div className="text-[10px] text-amber-300">Old: {String(oldBOM.DescComponent || '—')}</div>}
         </td>
 
         {/* COL 3: Workcenter */}
         <td className="py-3 px-4">
-           {node.Workcenter && (
+           {(node.Workcenter || modifiedFields.includes('Workcenter') || modifiedFields.includes('Unit')) && (
               <div className="flex flex-col">
-                 <span className="text-[11px] font-bold text-slate-400 uppercase">WCTR: <span className="text-orange-300">{node.Workcenter}</span></span>
+                 <span className="text-[11px] font-bold text-slate-400 uppercase">WCTR: <span className={modifiedFields.includes('Workcenter') ? 'text-amber-200 bg-amber-800/30 px-1 rounded' : 'text-orange-300'}>{node.Workcenter}</span></span>
                  {node.Department && <span className="text-[10px] text-slate-500">Dept: {node.Department}</span>}
+                 {modifiedFields.includes('Workcenter') && <span className="text-[10px] text-amber-300">Old WC: {String(oldBOM.Workcenter || '—')}</span>}
+                 {modifiedFields.includes('Unit') && <span className="text-[10px] text-amber-300">UOM: {String(oldBOM.Unit || '—')} → {String(node.Unit || '—')}</span>}
               </div>
            )}
         </td>
@@ -352,10 +359,21 @@ const ConfigManagerModal = ({ onClose, onLoad }) => {
 };
 
 const ReviewModal = ({ onClose, onSave }) => {
-  const { scanRulesConfig, configType, outSourcePN, setOutSourcePN, ecnContext, manualSync } = useModelConfigStore();
+  const { scanRulesConfig, configType, outSourcePN, setOutSourcePN, ecnContext, manualSync, loadedConfigSnapshot } = useModelConfigStore();
+  const cardStatus = (item, category) => {
+    if (!ecnContext && !manualSync) return '';
+    const snapshot = loadedConfigSnapshot?.jsonData || {};
+    const old = category === 'mainInputs' || category === 'rawMaterials'
+      ? (snapshot[category] || []).find(row => row.partNumber === item.partNumber)
+      : snapshot[category];
+    if (!old) return 'NEW RULE';
+    const fields = ['fixedString','expected_uom','boxQTY','isWildcard','wildcardLength'];
+    return fields.some(key => String(old[key] ?? '') !== String(item[key] ?? '')) ? 'RULE CHANGED' : '';
+  };
 
-  const renderCard = (item) => (
-    <div className="bg-slate-800/50 border border-slate-700 rounded p-3 flex justify-between items-center shadow-inner">
+  const renderCard = (item, category) => (
+    <div className={`border rounded p-3 flex justify-between items-center shadow-inner ${cardStatus(item, category) ? 'bg-amber-950/30 border-amber-500' : 'bg-slate-800/50 border-slate-700'}`}>
+      {cardStatus(item, category) && <span className="text-[10px] font-black text-amber-300 mr-2">{cardStatus(item, category)}</span>}
       <span className="text-slate-200 font-mono text-sm font-semibold">{item.partNumber}</span>
       <div className="flex flex-col items-end gap-1">
         <span className="text-emerald-400 font-mono text-xs bg-emerald-900/20 px-2.5 py-1 rounded border border-emerald-500/20">{item.fixedString || '---'}</span>
@@ -391,13 +409,13 @@ const ReviewModal = ({ onClose, onSave }) => {
                {scanRulesConfig?.outputMain && (
                  <div className="bg-emerald-900/10 border border-emerald-500/30 p-5 rounded-xl">
                    <h4 className="text-emerald-400 text-sm font-bold mb-4 flex items-center gap-2"><Package size={18}/> MAIN OUTPUT</h4>
-                   {renderCard(scanRulesConfig.outputMain)}
+                   {renderCard(scanRulesConfig.outputMain, 'outputMain')}
                  </div>
                )}
                {scanRulesConfig?.boxRule && (
                  <div className="bg-purple-900/10 border border-purple-500/30 p-5 rounded-xl relative">
                    <h4 className="text-purple-400 text-sm font-bold mb-4 flex items-center gap-2"><Box size={18}/> BOX RULE</h4>
-                   {renderCard(scanRulesConfig.boxRule)}
+                   {renderCard(scanRulesConfig.boxRule, 'boxRule')}
                    <div className="absolute top-5 right-5 text-center bg-slate-900 px-4 py-1.5 rounded-lg border border-slate-700 shadow-inner">
                      <span className="block text-[10px] text-purple-300 uppercase font-bold">SL</span>
                      <span className="text-2xl font-bold text-purple-400 leading-none">{scanRulesConfig.boxRule.boxQTY}</span>
@@ -410,7 +428,7 @@ const ReviewModal = ({ onClose, onSave }) => {
           {configType === 'MACHINING' && scanRulesConfig?.outputMain && (
              <div className="bg-emerald-900/10 border border-emerald-500/30 p-5 rounded-xl mb-6">
                <h4 className="text-emerald-400 text-sm font-bold mb-4 flex items-center gap-2"><Package size={18}/> MAIN OUTPUT</h4>
-               {renderCard(scanRulesConfig.outputMain)}
+               {renderCard(scanRulesConfig.outputMain, 'outputMain')}
              </div>
           )}
 
@@ -418,13 +436,13 @@ const ReviewModal = ({ onClose, onSave }) => {
              <div>
                <h4 className="text-blue-400 text-sm font-bold mb-4 flex items-center gap-2 pb-2">✅ MAIN INPUTS ({scanRulesConfig?.mainInputs?.length || 0})</h4>
                {scanRulesConfig?.mainInputs?.length > 0 ? (
-                 <div className="space-y-3">{scanRulesConfig.mainInputs.map((item, i) => <React.Fragment key={i}>{renderCard(item)}</React.Fragment>)}</div>
+                 <div className="space-y-3">{scanRulesConfig.mainInputs.map((item, i) => <React.Fragment key={i}>{renderCard(item, 'mainInputs')}</React.Fragment>)}</div>
                ) : <div className="text-slate-500 italic text-sm flex items-center gap-2"><AlertCircle size={16}/> Chưa có Main Input.</div>}
              </div>
              <div>
                <h4 className="text-amber-400 text-sm font-bold mb-4 flex items-center gap-2 pb-2">⚖️ RAW MATERIALS ({scanRulesConfig?.rawMaterials?.length || 0})</h4>
                {scanRulesConfig?.rawMaterials?.length > 0 ? (
-                 <div className="space-y-3">{scanRulesConfig.rawMaterials.map((item, i) => <React.Fragment key={i}>{renderCard(item)}</React.Fragment>)}</div>
+                 <div className="space-y-3">{scanRulesConfig.rawMaterials.map((item, i) => <React.Fragment key={i}>{renderCard(item, 'rawMaterials')}</React.Fragment>)}</div>
                ) : <div className="text-slate-500 italic text-sm flex items-center gap-2"><AlertCircle size={16}/> Chưa có Raw Material.</div>}
              </div>
           </div>
@@ -445,13 +463,14 @@ const ReviewModal = ({ onClose, onSave }) => {
 // 5. MAIN LAYOUT
 // ==========================================
 const BomConfig = ({ onClose }) => {
-  const { MasterRouting, isLoading, loadError, fetchConfigOrBom, parseMasterRoutingToRules, saveConfig, finishEcnChange, startManualBomSync, finishManualBomSync, manualSync, loadedModelNo, loadedConfigSnapshot, ecnReview, configType, setConfigType, hideIgnored, toggleHideIgnored, globalEcnAlert, acknowledgeGlobalEcn, ecnContext, clearEcnContext } = useModelConfigStore();
+  const { MasterRouting, isLoading, loadError, fetchConfigOrBom, parseMasterRoutingToRules, saveConfig, finishEcnChange, confirmEcnNoConfigImpact, hasUnsavedConfigEdits, startManualBomSync, finishManualBomSync, manualSync, loadedModelNo, loadedConfigSnapshot, ecnReview, configType, setConfigType, hideIgnored, toggleHideIgnored, globalEcnAlert, acknowledgeGlobalEcn, ecnContext, clearEcnContext } = useModelConfigStore();
   const navigate = useNavigate();
   const [searchPN, setSearchPN] = useState('');
   const [showSandbox, setShowSandbox] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [showManager, setShowManager] = useState(false); 
   const [showEcnReview, setShowEcnReview] = useState(false);
+  const [isConfirmingNoImpact, setIsConfirmingNoImpact] = useState(false);
   const isEcnMode = Boolean(ecnContext?.targetModel);
 
   const handleSearch = () => { if (searchPN.trim()) fetchConfigOrBom(searchPN.trim()); };
@@ -462,6 +481,20 @@ const BomConfig = ({ onClose }) => {
     if (!window.confirm('BOM SYNC sẽ reload cấu hình đã lưu và BOM mới nhất. Những sửa đổi chưa Save trên màn hình sẽ bị bỏ. Tiếp tục?')) return;
     try { await startManualBomSync(searchPN.trim()); }
     catch (error) { alert(error?.response?.data?.detail || error?.message || 'BOM SYNC failed'); }
+  };
+  const handleConfirmNoImpact = async () => {
+    if (!isEcnMode || isConfirmingNoImpact || isLoading || loadError || !searchPN.trim()) return;
+    if (hasUnsavedConfigEdits) { alert('There are unsaved Config edits. Finish and Save them, or reopen the ECN without editing before confirming no impact.'); return; }
+    if (!window.confirm(`Confirm review for ${searchPN} (ECN #${ecnContext?.ecnData?.LogID})?\n\nNo ModelConfig data will be changed. Server will approve only when the BOM event is outside the effective scan scope. If the affected branch is operational, Finish Change is required.`)) return;
+    setIsConfirmingNoImpact(true);
+    try {
+      const result = await confirmEcnNoConfigImpact(searchPN.trim());
+      alert(`Reviewed: no configuration impact. ECN #${result.logId}: ${result.completed}/${result.total} models completed.`);
+    } catch (error) {
+      alert(error?.response?.data?.detail || error?.message || 'No-impact confirmation rejected. Review and Save Config instead.');
+    } finally {
+      setIsConfirmingNoImpact(false);
+    }
   };
   const handleDeleteCurrent = async () => {
     const pn = searchPN.trim();
@@ -666,7 +699,11 @@ const BomConfig = ({ onClose }) => {
 
         <div className="ml-auto flex gap-4 mt-6">
           <button onClick={() => setShowSandbox(true)} disabled={isEcnMode || Boolean(manualSync) || MasterRouting.length === 0} className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-blue-400 px-6 py-3 rounded-lg flex items-center gap-2 font-bold transition-all shadow-sm"><Wrench size={18}/> FILTER TOOL</button>
-          <button onClick={handleProceed} disabled={MasterRouting.length === 0} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg shadow-emerald-900/20 transition-all"><FileJson size={20}/> {isEcnMode ? 'FINISH CHANGE' : manualSync ? 'REVIEW & SAVE SYNC' : 'GENERATE RULES'}</button>
+          {isEcnMode && <button title={hasUnsavedConfigEdits ? 'Unsaved edits detected: use Finish Change' : 'Server verifies whether the ECN is outside current operational BOM scope'} onClick={handleConfirmNoImpact} disabled={isLoading || isConfirmingNoImpact || hasUnsavedConfigEdits || !loadedConfigSnapshot || Boolean(loadError)}
+            className="bg-sky-950/50 border border-sky-400/50 hover:bg-sky-900/60 disabled:opacity-40 text-sky-200 px-4 py-3 rounded-lg font-bold flex items-center gap-2">
+            <CheckCircle2 size={18}/> CONFIRM NO CONFIG IMPACT
+          </button>}
+          <button onClick={handleProceed} disabled={isConfirmingNoImpact || MasterRouting.length === 0} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg shadow-emerald-900/20 transition-all"><FileJson size={20}/> {isEcnMode ? 'FINISH CHANGE' : manualSync ? 'REVIEW & SAVE SYNC' : 'GENERATE RULES'}</button>
         </div>
       </div>
 
@@ -678,10 +715,18 @@ const BomConfig = ({ onClose }) => {
           {manualSync.missing.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{manualSync.missing.map((row, idx) => <span key={`${row.IDBOM}-${idx}`} className="text-xs font-mono px-2 py-1 rounded border border-rose-700 text-rose-200 bg-rose-950/50">{row.Component} · MISSING FROM LOADED BOM</span>)}</div>}
         </div>
       )}
+      {isEcnMode && ecnReview && !MasterRouting.some(node => {
+        const visit = (n) => String(n.IDBOM) === String(ecnReview.event?.IDBOM) || (n.children || []).some(visit);
+        return visit(node);
+      }) && ecnReview.removed.length === 0 && (
+        <div className="bg-sky-950/40 border-b border-sky-500/30 px-6 py-2 text-xs text-sky-200">
+          The changed BOM row is outside the loaded operational Config tree (possibly inside a non-EXTEND sub-assembly). This is a potential impact alert, not proof of a changed scan rule. CONFIRM NO CONFIG IMPACT will request server verification.
+        </div>
+      )}
       {isEcnMode && (
         <div className="bg-amber-950/30 border-b border-amber-500/40 px-6 py-3 text-sm text-amber-100">
           <div className="font-bold">BOM CHANGE REVIEW — ECN #{ecnContext?.ecnData?.LogID} / {ecnContext?.targetModel}</div>
-          <div className="text-xs text-amber-200/80">Mở Config không ACK. REMOVED và mọi children được biết đều Read-only và không tham gia Generate Rules. Chỉ Save & Finish Change thành công mới ACK model này.</div>
+          <div className="text-xs text-amber-200/80">Opening Config does not ACK. REMOVED nodes are read-only. FINISH CHANGE saves rules and ACKs one model. CONFIRM NO CONFIG IMPACT only ACKs when the server proves the event is below a closed HALB boundary; ModelConfigs is not changed.</div>
           {ecnReview?.removed?.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
             {ecnReview.removed.map((row, idx) => <span key={`${row.IDBOM}-${idx}`} className="px-2 py-1 border border-rose-600/50 bg-rose-950/50 text-rose-300 rounded font-mono text-xs">{row.Component}: {row.__ecnStatus}</span>)}
           </div>}

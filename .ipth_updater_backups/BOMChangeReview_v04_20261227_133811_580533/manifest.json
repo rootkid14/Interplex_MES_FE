@@ -1,0 +1,21 @@
+{
+  "version": "0.4.0-ECN-NOIMPACT-UI-STAGING",
+  "files": [
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py",
+    "Interplex_MES_FE/src/api/modelconfigApi.js",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js"
+  ],
+  "baselines": {
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": "004c11f32a1e4cb1dee3ce79d7ded90401811527e6e6f3375aacb7aa114f3e89",
+    "Interplex_MES_FE/src/api/modelconfigApi.js": "80d73ff7bf9d598a53552847aff490a4461a34fc44491c67152dc583b00c2399",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "0df501256bab731813a9e3ff5f1b3bf6ded35851a060afea864193fe07841590",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "bd5d507fcb68a5ae134cac62c3c7ade0f72c523bef283bfc06d940a240a473c0"
+  },
+  "targets": {
+    "Interplex_MES_BE/app/api/v1/endpoints/modelconfigs.py": "17fa189888728cd250d9e33a533a67092add1a1c48e08b670c6b69b785cc899f",
+    "Interplex_MES_FE/src/api/modelconfigApi.js": "4bece3008643efce65aa5501878211aa5d4150eb09666671b0852646fe3686be",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "417dffdc4eaf42202b9bd565561cece07799cca938c0fc57f991a681300777f8",
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "91cf3c45d811e8ef4bcb164980494d28a51d43094d3d35c4d000fdcfaa15d47a"
+  }
+}
