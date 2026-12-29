@@ -67,9 +67,9 @@ const restoreSavedExtendedBOM = async (nodes, savedRules, loadBOM, parentPath = 
       const result = await loadBOM(pn);
       const children = result?.data?.[0]?.children;
       if (!Array.isArray(children)) throw new Error(`Cannot restore expanded BOM branch ${pn}. No children were returned.`);
-      if (children.length > 0 || !Array.isArray(node.children) || node.children.length === 0) {
-        node.children = children;
-      }
+      // A complete live empty result MUST remove old cached children. Keeping
+      // stale children makes removed descendants look as if still in the BOM.
+      node.children = children;
     }
     if (Array.isArray(node.children) && node.children.length) {
       await restoreSavedExtendedBOM(node.children, savedRules, loadBOM, lineage, depth + 1);
@@ -229,6 +229,142 @@ export const describeManualBOM = (tree, savedRules = {}) => {
   return { live, idMap, counts };
 };
 
+// Manual BOM SYNC has no historical BOM snapshot. Match saved active rules
+// to current BOM by PN first; same IDBOM with a different PN is a CANDIDATE
+// rename, not permission to silently inherit scan/format rules.
+const isSavedActive = (rule) => Boolean(rule) &&
+  (rule.scanType !== 'IGNORE' || rule.mode === 'EXTEND');
+const manualRuleDefaults = (pn) => ({ role: 'STANDARD', scanType: 'IGNORE',
+  fixedString: pn, boxQTY: '0', mode: null, isWildcard: false, wildcardLength: '' });
+const cloneBomTree = (tree) => JSON.parse(JSON.stringify(tree || []));
+const findBomNode = (tree, pn, id) => {
+  let found = null;
+  walkLive(tree, node => {
+    if (reviewPN(node.Component) === reviewPN(pn) && String(node.IDBOM) === String(id)) found = node;
+  });
+  return found;
+};
+
+// For matching we examine all currently fetched descendants, but no extra
+// descendants under ENDPOINT are queried. The traversal of saved EXTEND HALBs
+// is handled by restoreSavedExtendedBOM() before this function is called.
+export const makeManualSyncReview = (rawTree, savedRules = {}) => {
+  const tree = cloneBomTree(rawTree);
+  const byPN = new Map();
+  const byID = new Map();
+  walkLive(tree, node => {
+    const pn = reviewPN(node.Component);
+    const id = String(node.IDBOM ?? '');
+    if (!byPN.has(pn)) byPN.set(pn, []);
+    byPN.get(pn).push(node);
+    if (id && id !== '0') {
+      if (!byID.has(id)) byID.set(id, []);
+      byID.get(id).push(node);
+    }
+  });
+  const oldByID = new Map();
+  for (const [oldPN, rule] of Object.entries(savedRules)) {
+    const id = String(rule?.IDBOM ?? '');
+    if (isSavedActive(rule) && id && id !== '0') {
+      if (!oldByID.has(id)) oldByID.set(id, []);
+      oldByID.get(id).push(oldPN);
+    }
+  }
+  const renames = [];
+  const removed = [];
+  const counts = { configured: 0, bomOnly: 0, missingActive: 0,
+    possibleRenames: 0, ambiguous: 0, uomChanged: 0, idChanged: 0 };
+  walkLive(tree, node => {
+    const pn = reviewPN(node.Component);
+    const saved = savedRules[pn];
+    if (saved) {
+      counts.configured += 1;
+      if (isSavedActive(saved) && saved.IDBOM && String(saved.IDBOM) !== String(node.IDBOM)) {
+        node.__ecnStatus = 'BOM ID CHANGED · REVIEW';
+        node.__ecnOldData = { IDBOM: saved.IDBOM };
+        node.__ecnDiffFields = ['IDBOM'];
+        counts.idChanged += 1;
+      }
+      const oldUnit = normalizedUom(saved.expected_uom);
+      const nowUnit = normalizedUom(node.Unit);
+      if (saved.scanType === 'RAW_QTY' && oldUnit && nowUnit && oldUnit !== nowUnit) {
+        node.__ecnStatus = 'UOM CHANGED · REVIEW';
+        node.__ecnOldData = { ...node.__ecnOldData, Unit: saved.expected_uom };
+        node.__ecnDiffFields = [...new Set([...(node.__ecnDiffFields || []), 'Unit'])];
+        counts.uomChanged += 1;
+      }
+    } else {
+      counts.bomOnly += 1;
+      node.__ecnStatus = 'BOM ONLY · HISTORY UNKNOWN';
+    }
+  });
+  for (const [oldPN, rule] of Object.entries(savedRules)) {
+    if (!isSavedActive(rule) || byPN.has(reviewPN(oldPN))) continue;
+    const id = String(rule.IDBOM ?? '');
+    const liveMatches = byID.get(id) || [];
+    const oldMatches = oldByID.get(id) || [];
+    const oneToOne = id && id !== '0' && liveMatches.length === 1 && oldMatches.length === 1 &&
+      !Object.prototype.hasOwnProperty.call(savedRules, reviewPN(liveMatches[0].Component));
+    if (oneToOne) {
+      const node = liveMatches[0];
+      const newPN = reviewPN(node.Component);
+      // Do not infer a rename across different parent BOM branches.
+      // Old parent provenance is not in compactRules; the stable ID is only a
+      // candidate indicator and the user must approve the transfer.
+      node.__ecnStatus = 'POSSIBLE PN RENAME';
+      node.__ecnOldData = { Component: oldPN };
+      node.__ecnDiffFields = ['Component'];
+      node.__manualRenameFrom = oldPN;
+      renames.push({ oldPN, newPN, id: node.IDBOM, decision: 'pending' });
+      counts.possibleRenames += 1;
+      removed.push({ Component: oldPN, IDBOM: `historic-${oldPN}`, MaterialType: 'UNKNOWN',
+        children: [], __ecnRemoved: true, __ecnStatus: 'OLD PN · RENAME CANDIDATE',
+        __oldRule: rule, __ecnExplanation: `Current BOM row ${id} now uses ${newPN}. Review the candidate rename.` });
+    } else {
+      const ambiguous = liveMatches.length > 0;
+      if (ambiguous) counts.ambiguous += 1;
+      counts.missingActive += 1;
+      removed.push({ Component: oldPN, IDBOM: `historic-${oldPN}`, MaterialType: 'UNKNOWN',
+        children: [], __ecnRemoved: true,
+        __ecnStatus: ambiguous ? 'AMBIGUOUS BOM MATCH · BLOCKED' : 'OLD RULE MISSING FROM CURRENT BOM',
+        __oldRule: rule,
+        __ecnExplanation: ambiguous ? 'Multiple or conflicting BOM IDs. Cannot auto-map an active rule.' :
+          'Saved active PN absent from the fully loaded configured BOM tree. Historical descendants may be incomplete.' });
+    }
+  }
+  return { tree: [...tree, ...removed], removed, renames, counts,
+    liveParts: new Set(byPN.keys()), liveIds: new Set(byID.keys()) };
+};
+
+// A review card must reflect the CURRENT edited routing, never the stale
+// JsonData saved before BOM SYNC. This does not write to the database.
+export const makeScanRulePreview = (tree, configRules, configType, outSourcePN = '') => {
+  const rules = { mainInputs: [], rawMaterials: [] };
+  if (configType === 'PACKING') { rules.boxRule = null; rules.outputMain = null; }
+  else rules.outSourcePN = outSourcePN || '';
+  const rawSeen = new Set();
+  const traverse = (nodes, level = 0) => (nodes || []).forEach(node => {
+    if (isRemovedNode(node)) return;
+    const config = configRules[reviewPN(node.Component)];
+    if (!config) return;
+    const ruleObj = { partNumber: reviewPN(node.Component),
+      fixedString: config.scanType === 'BOX_RULE' && config.isWildcard ? '' : (config.fixedString || '') };
+    if (config.scanType === 'MAIN_INPUT') rules.mainInputs.push(ruleObj);
+    else if (config.scanType === 'RAW_QTY' && !rawSeen.has(ruleObj.partNumber)) {
+      rawSeen.add(ruleObj.partNumber);
+      rules.rawMaterials.push({ ...ruleObj, expected_uom: normalizedUom(node.Unit), bom_id: node.IDBOM });
+    } else if (config.scanType === 'OUTPUT_MAIN') rules.outputMain = ruleObj;
+    else if (config.scanType === 'BOX_RULE' && configType === 'PACKING') {
+      rules.boxRule = { ...ruleObj, boxQTY: config.boxQTY || '0',
+        isWildcard: Boolean(config.isWildcard), wildcardLength: config.wildcardLength || '' };
+    }
+    if (node.children && (level === 0 || node.MaterialType !== 'HALB' || config.mode === 'EXTEND'))
+      traverse(node.children, level + 1);
+  });
+  traverse(tree);
+  return rules;
+};
+
 const buildManualSyncPayload = (state, modelNo) => {
   const { manualSync, loadedConfigSnapshot, MasterRouting, configRules,
     scanRulesConfig, configType, outSourcePN, isLoading, isLazyLoading, loadError } = state;
@@ -236,6 +372,12 @@ const buildManualSyncPayload = (state, modelNo) => {
     throw new Error('Load this Model and click BOM SYNC before saving.');
   }
   if (!loadedConfigSnapshot) throw new Error('ModelConfig snapshot missing. Reload BOM SYNC.');
+  if (manualSync.renames?.some(item => item.decision === 'pending')) {
+    throw new Error('POSSIBLE PN RENAME pending: choose TRANSFER RULE or RETIRE OLD RULE for each item.');
+  }
+  if (manualSync.counts?.ambiguous) {
+    throw new Error('Ambiguous BOM row IDs: cannot safely finish manual Sync. Review the BOM lineage or recreate the Config.');
+  }
   if (isLoading || Object.values(isLazyLoading).some(Boolean) || loadError) {
     throw new Error('BOM is still loading or failed. Reload BOM SYNC.');
   }
@@ -262,7 +404,17 @@ const buildManualSyncPayload = (state, modelNo) => {
       IDBOM: byPart.get(pn)
     };
   });
-  const merged = { ...scanRulesConfig };
+  const freshPreview = makeScanRulePreview(MasterRouting, configRules, configType, outSourcePN);
+  const rendered = new Set([
+    ...(freshPreview.mainInputs || []), ...(freshPreview.rawMaterials || []),
+    freshPreview.outputMain, freshPreview.boxRule
+  ].filter(Boolean).map(rule => reviewPN(rule.partNumber)));
+  for (const [pn, rule] of Object.entries(compactRules)) {
+    if (rule.scanType !== 'IGNORE' && !rendered.has(reviewPN(pn))) {
+      throw new Error(`${pn}: active rule is outside the loaded/expanded operational BOM scope.`);
+    }
+  }
+  const merged = { ...scanRulesConfig, ...freshPreview };
   if (outSourcePN && outSourcePN.trim()) merged.outSourcePN = outSourcePN.trim();
   const currentUser = useAuthStore.getState().user;
   return {
@@ -378,8 +530,8 @@ const useModelConfigStore = create((set, get) => ({
         };
         applySavedRules(rawBom);
         const reviewEvent = get().ecnContext?.targetModel === partNo ? get().ecnContext?.ecnData : null;
-        const review = (reviewEvent || manual) ? makeReviewTree(rawBom, reviewEvent, savedRules) : null;
-        const manualDetails = manual ? describeManualBOM(review.tree, savedRules) : null;
+        const review = manual ? makeManualSyncReview(rawBom, savedRules) :
+          reviewEvent ? makeReviewTree(rawBom, reviewEvent, savedRules) : null;
         const treeForUI = review ? review.tree : rawBom;
         const hydrated = hydrateRawUoms(treeForUI, initialRules);
         if (review) {
@@ -402,7 +554,9 @@ const useModelConfigStore = create((set, get) => ({
           manualSync: manual ? {
             modelNo: partNo,
             missing: review.removed,
-            counts: manualDetails.counts
+            renames: review.renames,
+            manualMappings: [],
+            counts: review.counts
           } : null,
           loadedModelNo: partNo,
           loadedConfigSnapshot: {
@@ -412,7 +566,9 @@ const useModelConfigStore = create((set, get) => ({
           },
           configRules: hydrated.updated,
           rawUomChanges: hydrated.changes,
-          scanRulesConfig: dbRes.jsonData || {},
+          scanRulesConfig: manual
+            ? makeScanRulePreview(treeForUI, hydrated.updated, rData.configType || 'PACKING', rData.outSourcePN || dbRes.jsonData?.outSourcePN || '')
+            : (dbRes.jsonData || {}),
           savedCompactRules: savedRules,
           isLoading: false,
           globalEcnAlert: { hasAlert: true, message: `Lưu ý: Đã phục hồi cấu hình cũ từ Database.` }
@@ -505,7 +661,27 @@ const useModelConfigStore = create((set, get) => ({
         const newRouting = [...MasterRouting];
         insertChildren(newRouting);
         const hydrated = hydrateRawUoms(newRouting, newRules);
-        set({ MasterRouting: newRouting, configRules: hydrated.updated,
+        const manual = get().manualSync;
+        const next = manual ? makeManualSyncReview(newRouting.filter(n => !isRemovedNode(n)),
+          get().savedCompactRules || {}) : null;
+        // Keep already reviewed choices when the operator expands a new HALB.
+        if (next && manual.renames?.length) {
+          next.renames.forEach(item => {
+            item.decision = manual.renames.find(old => old.oldPN === item.oldPN)?.decision || 'pending';
+          });
+        }
+        if (next && manual.manualMappings?.length) {
+          for (const item of manual.manualMappings) {
+            const found = findBomNode(next.tree, item.newPN, item.id);
+            if (found) { found.__ecnStatus = 'MANUALLY MAPPED PN · CHECK FORMAT';
+              found.__ecnOldData = { Component: item.oldPN }; found.__ecnDiffFields = ['Component']; }
+          }
+        }
+        set({ MasterRouting: next ? next.tree : newRouting, configRules: hydrated.updated,
+          manualSync: next ? { ...manual, missing: next.removed, renames: next.renames,
+            counts: next.counts } : manual,
+          scanRulesConfig: next ? makeScanRulePreview(next.tree, hydrated.updated,
+            get().configType, get().outSourcePN) : get().scanRulesConfig,
           rawUomChanges: [...get().rawUomChanges, ...hydrated.changes] });
       }
     } catch (e) {
@@ -694,10 +870,115 @@ const useModelConfigStore = create((set, get) => ({
     if (!reviewPN(modelNo) || reviewPN(get().loadedModelNo) !== reviewPN(modelNo)) {
       throw new Error('Load a saved ModelConfig with GET / LOAD CONFIG before BOM SYNC.');
     }
+    set({ hideIgnored: false });
     await get().fetchConfigOrBom(modelNo, { manual: true });
     if (get().loadError) throw new Error(get().loadError);
     if (!get().manualSync) throw new Error('BOM SYNC did not produce a review.');
     return get().manualSync;
+  },
+  // Explicitly resolve IDBOM-stable PN rename. Fixed String is cleared to
+  // force barcode-format review; nothing is migrated before this user action.
+  resolveManualBomRename: async (oldPN, decision) => {
+    const state = get();
+    const item = state.manualSync?.renames?.find(row => row.oldPN === oldPN);
+    if (!item || item.decision !== 'pending') throw new Error('Rename candidate is not pending. Reload BOM SYNC.');
+    if (!['transfer', 'retire'].includes(decision)) throw new Error('Invalid manual rename decision');
+    const oldRule = state.savedCompactRules?.[oldPN];
+    const live = findBomNode(state.MasterRouting, item.newPN, item.id);
+    if (!oldRule || !live || isRemovedNode(live)) throw new Error('BOM changed during review. Reload BOM SYNC.');
+    const newRules = { ...state.configRules };
+    if (decision === 'transfer') {
+      newRules[item.newPN] = { ...oldRule, IDBOM: item.id, fixedString: '',
+        expected_uom: oldRule.scanType === 'RAW_QTY' ? normalizedUom(live.Unit) : oldRule.expected_uom };
+      if (oldRule.mode === 'EXTEND' && live.MaterialType === 'HALB') {
+        const result = await bomAPI.getLazyBOM(item.newPN);
+        const children = result?.data?.[0]?.children;
+        if (!Array.isArray(children)) throw new Error(`Cannot restore renamed EXTEND subtree ${item.newPN}`);
+        const restored = cloneBomTree(children);
+        const mergedSaved = { ...state.savedCompactRules, [item.newPN]: newRules[item.newPN] };
+        await restoreSavedExtendedBOM(restored, mergedSaved, (pn) => bomAPI.getLazyBOM(pn));
+        live.children = restored;
+        const add = (nodes) => (nodes || []).forEach(node => {
+          const pn = reviewPN(node.Component);
+          if (!newRules[pn]) newRules[pn] = mergedSaved[pn] || manualRuleDefaults(pn);
+          add(node.children);
+        });
+        add(restored);
+      }
+    } else {
+      newRules[item.newPN] = { ...(newRules[item.newPN] || manualRuleDefaults(item.newPN)),
+        scanType: 'IGNORE', mode: null };
+    }
+    // Old PN is never allowed into the new operational compactRules or preview.
+    newRules[oldPN] = { ...oldRule, scanType: 'IGNORE', mode: null };
+    const refreshed = makeManualSyncReview(state.MasterRouting.filter(n => !isRemovedNode(n)), state.savedCompactRules);
+    const decisions = new Map(state.manualSync.renames.map(row => [row.oldPN, row.decision]));
+    decisions.set(oldPN, decision);
+    refreshed.renames.forEach(row => { row.decision = decisions.get(row.oldPN) || 'pending'; });
+    const rebuilt = refreshed.tree;
+    set({ MasterRouting: rebuilt, configRules: newRules, hasUnsavedConfigEdits: true,
+      manualSync: { ...state.manualSync, missing: refreshed.removed, renames: refreshed.renames,
+        counts: refreshed.counts },
+      scanRulesConfig: makeScanRulePreview(rebuilt, newRules, state.configType, state.outSourcePN) });
+  },
+  // If ERP deleted/reinserted a row, IDBOM may also change. Never guess a
+  // mapping. An operator may explicitly select a currently visible BOM-only PN
+  // as the successor of one missing active rule (unique source and target).
+  manualMapMissingRule: async (oldPN, newPN) => {
+    const state = get();
+    const manual = state.manualSync;
+    if (!manual) throw new Error('Start manual BOM SYNC first.');
+    const oldRule = state.savedCompactRules?.[oldPN];
+    const missing = manual.missing?.find(row => row.Component === oldPN &&
+      row.__ecnStatus === 'OLD RULE MISSING FROM CURRENT BOM');
+    if (!isSavedActive(oldRule) || !missing) throw new Error('Only confirmed missing active rules may be mapped.');
+    if (manual.manualMappings?.some(row => row.oldPN === oldPN || row.newPN === newPN))
+      throw new Error('This old or new PN already has a mapping. Reload to change it.');
+    if (manual.renames?.some(row => row.newPN === newPN))
+      throw new Error('Resolve the IDBOM-stable rename candidate first.');
+    if (state.savedCompactRules?.[newPN]) throw new Error('Target PN already existed in the saved Config.');
+    const liveMatches = [];
+    walkLive(state.MasterRouting, node => {
+      if (reviewPN(node.Component) === reviewPN(newPN)) liveMatches.push(node);
+    });
+    if (liveMatches.length !== 1 || state.configRules[newPN]?.scanType !== 'IGNORE') {
+      throw new Error('New PN must be a unique, unconfigured live BOM row. Check the current BOM.');
+    }
+    const live = liveMatches[0];
+    const newRules = { ...state.configRules, [oldPN]: { ...oldRule, scanType: 'IGNORE', mode: null },
+      [newPN]: { ...oldRule, IDBOM: live.IDBOM, fixedString: '',
+        expected_uom: oldRule.scanType === 'RAW_QTY' ? normalizedUom(live.Unit) : oldRule.expected_uom } };
+    if (oldRule.mode === 'EXTEND' && live.MaterialType === 'HALB') {
+      const result = await bomAPI.getLazyBOM(newPN);
+      const children = result?.data?.[0]?.children;
+      if (!Array.isArray(children)) throw new Error('Cannot load newly mapped EXTEND HALB children.');
+      const restored = cloneBomTree(children);
+      await restoreSavedExtendedBOM(restored,
+        { ...state.savedCompactRules, [newPN]: newRules[newPN] }, (pn) => bomAPI.getLazyBOM(pn));
+      live.children = restored;
+      const add = (nodes) => (nodes || []).forEach(child => {
+        const pn = reviewPN(child.Component);
+        if (!newRules[pn]) newRules[pn] = state.savedCompactRules?.[pn] || manualRuleDefaults(pn);
+        add(child.children);
+      });
+      add(restored);
+    }
+    const refreshed = makeManualSyncReview(state.MasterRouting.filter(node => !isRemovedNode(node)),
+      state.savedCompactRules);
+    const mapped = [...(manual.manualMappings || []), { oldPN, newPN, id: live.IDBOM }];
+    const oldDecisions = new Map(manual.renames.map(row => [row.oldPN, row.decision]));
+    refreshed.renames.forEach(row => { row.decision = oldDecisions.get(row.oldPN) || 'pending'; });
+    const tree = refreshed.tree;
+    const target = findBomNode(tree, newPN, live.IDBOM);
+    if (target) {
+      target.__ecnStatus = 'MANUALLY MAPPED PN · CHECK FORMAT';
+      target.__ecnOldData = { Component: oldPN };
+      target.__ecnDiffFields = ['Component'];
+    }
+    set({ MasterRouting: tree, configRules: newRules, hasUnsavedConfigEdits: true,
+      manualSync: { ...manual, renames: refreshed.renames, missing: refreshed.removed,
+        counts: refreshed.counts, manualMappings: mapped },
+      scanRulesConfig: makeScanRulePreview(tree, newRules, state.configType, state.outSourcePN) });
   },
   cancelManualBomSync: () => set({ manualSync: null }),
   finishManualBomSync: async (modelNo) => {
@@ -705,6 +986,19 @@ const useModelConfigStore = create((set, get) => ({
     const issues = rawUomIssues(current.MasterRouting, current.configRules);
     if (issues.length) throw new Error(`RAW UOM invalid:\n${issues.join('\n')}`);
     const payload = buildManualSyncPayload(current, modelNo);
+    const nextJson = payload.configuration.jsonData;
+    const requiredScanFormats = [ ...(nextJson.mainInputs || []), ...(nextJson.rawMaterials || []),
+      nextJson.outputMain, nextJson.boxRule && !nextJson.boxRule.isWildcard ? nextJson.boxRule : null
+    ].filter(Boolean);
+    const unconfigured = requiredScanFormats.filter(row => !String(row.fixedString || '').trim());
+    if (unconfigured.length) {
+      throw new Error(`Check barcode Fixed String before saving: ${unconfigured.map(row => row.partNumber).join(', ')}`);
+    }
+    for (const key of ['outputMain','boxRule']) {
+      if (current.loadedConfigSnapshot?.jsonData?.[key] && !nextJson[key]) {
+        throw new Error(`${key} was removed by BOM SYNC. Configure a replacement before saving.`);
+      }
+    }
     const result = await modelConfigAPI.finishManualBomSync(modelNo, payload);
     if (!result?.success) throw new Error(result?.message || 'Manual BOM SYNC failed.');
     set({ manualSync: null });

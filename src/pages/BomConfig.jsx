@@ -26,9 +26,13 @@ const downloadConfigBackup = (pn, payload) => {
 // 1. DYNAMIC TABLE ROW
 // ==========================================
 const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
-  const { configRules, configType, enableScanning, extendAssyGroup, updateFixedString, updateBoxQty, hideIgnored, isLazyLoading, toggleWildcard, updateWildcardLength } = useModelConfigStore();
+  const { configRules, configType, enableScanning, extendAssyGroup, updateFixedString, updateBoxQty, hideIgnored, isLazyLoading, toggleWildcard, updateWildcardLength, manualSync, resolveManualBomRename } = useModelConfigStore();
 
   const locked = removedAncestor || Boolean(node.__ecnRemoved);
+  const renameCandidate = manualSync?.renames?.find(item =>
+    item.newPN === String(node.Component || '').trim() && String(item.id) === String(node.IDBOM));
+  const pendingRename = renameCandidate?.decision === 'pending';
+  const controlsLocked = locked || pendingRename;
   const config = locked ? (node.__oldRule || configRules[node.Component] || {}) : (configRules[node.Component] || {});
   const isHalb = node.MaterialType === 'HALB';
   const isFert = node.MaterialType === 'FERT';
@@ -49,7 +53,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
   }, [config.mode]);
 
   // Ẩn dòng nếu là IGNORE và đang bật toggle
-  if (isIgnored && hideIgnored && depth > 0 && !locked) return null;
+  if (isIgnored && hideIgnored && depth > 0 && !locked && !node.__ecnStatus) return null;
 
   let rowBg = 'border-b border-slate-800/50 transition-colors ';
   if (isFert) rowBg += 'bg-emerald-900/10 hover:bg-slate-800/80 ';
@@ -57,11 +61,11 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
   else rowBg += 'hover:bg-slate-800/80 ';
 
   if (locked) rowBg += 'bg-rose-950/40 border-rose-700/40 text-rose-100 ';
-  else if (node.__ecnStatus === 'MODIFIED' || node.__ecnStatus === 'NEW') rowBg += 'bg-amber-950/30 border-l-4 border-l-amber-400 ';
+  else if (node.__ecnStatus) rowBg += 'bg-amber-950/30 border-l-4 border-l-amber-400 ';
   else if (isIgnored) rowBg += 'opacity-40 bg-slate-900/40 grayscale ';
 
   const handleToggleMode = () => {
-    if (locked) return;
+    if (controlsLocked) return;
     const newMode = config.mode === 'EXTEND' ? 'ENDPOINT' : 'EXTEND';
     extendAssyGroup(node.Component, newMode, node); 
     setIsExpanded(newMode === 'EXTEND');
@@ -88,9 +92,29 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
             {locked && <span title={node.__ecnExplanation || 'Missing from current expanded BOM. Read only.'} className="text-xs font-black bg-rose-950 text-rose-300 border border-rose-600 rounded px-2 py-1">REMOVED · READ ONLY</span>}
             {!locked && node.__ecnStatus && <span className="text-xs font-bold bg-amber-900/40 text-amber-300 border border-amber-500/40 rounded px-2 py-0.5">{node.__ecnStatus}</span>}
             {modifiedFields.length > 0 && <span title={modifiedFields.join(', ')} className="text-xs text-amber-300 font-bold">Changed: {modifiedFields.join(', ')}</span>}
+            {node.__ecnStatus === 'BOM ID CHANGED · REVIEW' && <span className="text-xs font-mono text-orange-300">Old ID: {String(oldBOM.IDBOM || '—')} → {String(node.IDBOM)}</span>}
+            {manualSync?.manualMappings?.filter(item => item.newPN === node.Component).map(item => (
+              <span key={item.oldPN} className="text-xs font-mono text-amber-200">MANUAL MAP: {item.oldPN} → {item.newPN}</span>
+            ))}
+            {renameCandidate && <span className="text-xs font-mono text-amber-200 bg-amber-900/30 border border-amber-500/40 px-2 py-1 rounded">OLD: {renameCandidate.oldPN} → NEW: {renameCandidate.newPN}</span>}
+            {renameCandidate?.decision === 'pending' && (
+              <span className="flex gap-1 items-center ml-2">
+                <button type="button" onClick={async () => {
+                  if (!window.confirm(`Chuyển Scan Type / Role từ ${renameCandidate.oldPN} sang ${renameCandidate.newPN}?\nFixed String sẽ được xóa, cần nhập và kiểm tra lại trước khi Save.`)) return;
+                  try { await resolveManualBomRename(renameCandidate.oldPN, 'transfer'); }
+                  catch (error) { alert(error?.message || 'Cannot transfer scan rule'); }
+                }} className="text-[10px] font-bold px-2 py-1 bg-amber-600/30 text-amber-100 border border-amber-500 rounded hover:bg-amber-600/50">TRANSFER RULE</button>
+                <button type="button" onClick={async () => {
+                  if (!window.confirm(`Giữ ${renameCandidate.newPN} ở IGNORE và loại rule cũ ${renameCandidate.oldPN} khỏi Config?`)) return;
+                  try { await resolveManualBomRename(renameCandidate.oldPN, 'retire'); }
+                  catch (error) { alert(error?.message || 'Cannot retire old rule'); }
+                }} className="text-[10px] font-bold px-2 py-1 bg-slate-800 text-slate-300 border border-slate-600 rounded hover:bg-slate-700">RETIRE OLD RULE</button>
+              </span>
+            )}
+            {renameCandidate?.decision && renameCandidate.decision !== 'pending' && <span className="text-[10px] font-bold text-emerald-300 border border-emerald-600/50 rounded px-2 py-1">{renameCandidate.decision === 'transfer' ? 'RULE TRANSFERRED · CHECK FORMAT' : 'OLD RULE RETIRED'}</span>}
             
             {isHalb && (
-              <button onClick={handleToggleMode} disabled={locked || isLazyLoading[node.Component]} className={`ml-2 flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-bold tracking-widest uppercase transition-all disabled:opacity-50 ${config.mode === 'EXTEND' ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-purple-600/30 text-purple-300 hover:bg-purple-600/50'}`}>
+              <button onClick={handleToggleMode} disabled={controlsLocked || isLazyLoading[node.Component]} className={`ml-2 flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-bold tracking-widest uppercase transition-all disabled:opacity-50 ${config.mode === 'EXTEND' ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-purple-600/30 text-purple-300 hover:bg-purple-600/50'}`}>
                 {isLazyLoading[node.Component] && <Loader2 size={10} className="animate-spin"/>}
                 {config.mode === 'EXTEND' ? 'Shrink' : 'Expand'}
               </button>
@@ -118,7 +142,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
 
         {/* COL 4: Scan Role */}
         <td className="py-2 px-4 w-[200px]">
-            <select disabled={locked} value={config.scanType || 'IGNORE'} onChange={(e) => enableScanning(node.Component, e.target.value)}
+            <select disabled={controlsLocked} value={config.scanType || 'IGNORE'} onChange={(e) => enableScanning(node.Component, e.target.value)}
               className={`bg-slate-900 text-xs rounded border outline-none px-3 py-2.5 w-full font-semibold transition-colors shadow-inner ${config.scanType === 'MAIN_INPUT' ? 'border-blue-500 text-blue-300 bg-blue-900/10' : config.scanType === 'RAW_QTY' ? 'border-amber-500 text-amber-300' : config.scanType === 'OUTPUT_MAIN' ? 'border-emerald-500 text-emerald-300 bg-emerald-900/10' : config.scanType === 'BOX_RULE' ? 'border-purple-500 text-purple-300 bg-purple-900/10' : 'border-slate-800 text-slate-500'}`}>
               {isFert && configType === 'PACKING' && <option value="BOX_RULE">📦 Box Rule (Packing)</option>}
               {isFert && <option value="OUTPUT_MAIN">🌟 Main Output (Finished)</option>}
@@ -144,7 +168,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
                          <label className="text-[10px] text-orange-400 font-bold flex items-center gap-1.5 cursor-pointer">
                             <input 
                                 type="checkbox"
-                                disabled={locked}
+                                disabled={controlsLocked}
                                 checked={config.isWildcard || false} 
                                 onChange={() => toggleWildcard(node.Component)} 
                                 className="accent-orange-500 w-10 h-10" 
@@ -154,7 +178,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
                          
                          <div className="flex items-center gap-1 bg-purple-900/40 border border-purple-500/50 rounded px-2 py-1 shadow-inner">
                           <span className="text-[10px] text-purple-300 uppercase font-bold">QTY/Thùng:</span>
-                          <input disabled={locked} type="number" value={config.boxQTY || ''} onChange={(e) => updateBoxQty(node.Component, e.target.value)} className="bg-transparent text-white text-xs w-10 text-center font-mono outline-none font-black"/>
+                          <input disabled={controlsLocked} type="number" value={config.boxQTY || ''} onChange={(e) => updateBoxQty(node.Component, e.target.value)} className="bg-transparent text-white text-xs w-10 text-center font-mono outline-none font-black"/>
                         </div>
                      </div>
                      
@@ -162,7 +186,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
                          {config.isWildcard ? (
                              <input 
                                 type="number"
-                                disabled={locked}
+                                disabled={controlsLocked}
                                 placeholder="Bỏ trống chiều dài nếu không xác định" 
                                 value={config.wildcardLength || ''} 
                                 onChange={(e) => updateWildcardLength(node.Component, e.target.value)} 
@@ -171,7 +195,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
                          ) : (
                              <input 
                                 type="text"
-                                disabled={locked}
+                                disabled={controlsLocked}
                                 placeholder="Format cố định (VD: BXP-)" 
                                 value={config.fixedString} 
                                 onChange={(e) => updateFixedString(node.Component, e.target.value)} 
@@ -182,7 +206,7 @@ const ConfigTableRow = ({ node, depth = 0, removedAncestor = false }) => {
                  </div>
               ) : (
                   <div className="w-full flex flex-col gap-1">
-                    <input disabled={locked} type="text" placeholder="Format (VD: P/N:)" value={config.fixedString} onChange={(e) => updateFixedString(node.Component, e.target.value)} className="w-full bg-slate-900 border border-slate-600 text-emerald-300 text-sm px-3 py-1.5 rounded font-mono outline-none focus:border-emerald-500" />
+                    <input disabled={controlsLocked} type="text" placeholder="Format (VD: P/N:)" value={config.fixedString} onChange={(e) => updateFixedString(node.Component, e.target.value)} className="w-full bg-slate-900 border border-slate-600 text-emerald-300 text-sm px-3 py-1.5 rounded font-mono outline-none focus:border-emerald-500" />
                     {config.scanType === 'OUTPUT_MAIN' && isHalb && configType === 'PACKING' && (
                       <span className="text-xs text-amber-300">Để trống Format để Packing nhập QTY/thùng (mã ảo = PN). Vẫn cần liên kết Assy WO.</span>
                     )}
@@ -366,7 +390,9 @@ const ReviewModal = ({ onClose, onSave }) => {
     const old = category === 'mainInputs' || category === 'rawMaterials'
       ? (snapshot[category] || []).find(row => row.partNumber === item.partNumber)
       : snapshot[category];
+    if (manualSync?.renames?.some(row => row.newPN === item.partNumber && row.decision === 'transfer')) return 'RENAMED RULE';
     if (!old) return 'NEW RULE';
+    if (String(old.partNumber || '') !== String(item.partNumber || '')) return 'RULE CHANGED';
     const fields = ['fixedString','expected_uom','boxQTY','isWildcard','wildcardLength'];
     return fields.some(key => String(old[key] ?? '') !== String(item[key] ?? '')) ? 'RULE CHANGED' : '';
   };
@@ -375,6 +401,9 @@ const ReviewModal = ({ onClose, onSave }) => {
     <div className={`border rounded p-3 flex justify-between items-center shadow-inner ${cardStatus(item, category) ? 'bg-amber-950/30 border-amber-500' : 'bg-slate-800/50 border-slate-700'}`}>
       {cardStatus(item, category) && <span className="text-[10px] font-black text-amber-300 mr-2">{cardStatus(item, category)}</span>}
       <span className="text-slate-200 font-mono text-sm font-semibold">{item.partNumber}</span>
+      {manualSync?.renames?.filter(row => row.newPN === item.partNumber && row.decision === 'transfer').map(row => (
+        <span key={row.oldPN} className="text-xs text-amber-300 ml-2">was {row.oldPN}</span>
+      ))}
       <div className="flex flex-col items-end gap-1">
         <span className="text-emerald-400 font-mono text-xs bg-emerald-900/20 px-2.5 py-1 rounded border border-emerald-500/20">{item.fixedString || '---'}</span>
         {item.expected_uom && <span className="text-amber-300 text-xs font-bold">UOM: {item.expected_uom}</span>}
@@ -515,6 +544,21 @@ const BomConfig = ({ onClose }) => {
   };
   const handleProceed = () => {
     const { MasterRouting: currentBom, configRules: currentRules, rawUomChanges } = useModelConfigStore.getState();
+    const manual = useModelConfigStore.getState().manualSync;
+    const pending = manual?.renames?.filter(item => item.decision === 'pending') || [];
+    if (pending.length) {
+      alert(`Chưa xử lý ${pending.length} POSSIBLE PN RENAME. Chọn TRANSFER RULE hoặc RETIRE OLD RULE trước khi Save.`);
+      return;
+    }
+    if (manual?.counts?.ambiguous) {
+      alert('Ambiguous BOM match: không được Save SYNC cho tới khi đối chiếu lại IDBOM / cấu trúc BOM.');
+      return;
+    }
+    const unmatchedOldRules = (manual?.missing || []).filter(row =>
+      row.__ecnStatus === 'OLD RULE MISSING FROM CURRENT BOM' &&
+      !(manual.manualMappings || []).some(mapping => mapping.oldPN === row.Component));
+    if (unmatchedOldRules.length && !window.confirm(
+      `${unmatchedOldRules.length} active rule(s) no longer exist in the loaded BOM:\n${unmatchedOldRules.map(row => row.Component).join('\n')}\n\nContinue? These old rules will be excluded from the saved scan configuration.`)) return;
     const issues = rawUomIssues(currentBom, currentRules);
     if (issues.length) {
       alert(`Cannot generate RAW scan rules:\n${issues.join('\n')}\n\nPlease check BOM Unit.`);
@@ -711,8 +755,27 @@ const BomConfig = ({ onClose }) => {
         <div className="bg-cyan-950/30 border-b border-cyan-500/30 px-6 py-3 text-sm text-cyan-100">
           <div className="font-bold">MANUAL BOM SYNC — {manualSync.modelNo} · NO ECN / NO ACK</div>
           <div className="text-xs text-cyan-200/80 mt-1">BOM-only items are NOT necessarily new: IGNORE history is not saved. Missing active rules are shown locked and excluded from next generated rules. Confirm the current BOM and output rules before Save.</div>
-          <div className="text-xs mt-2 font-mono">Configured: {manualSync.counts.configured} · BOM only / history unknown: {manualSync.counts.bomOnly} · Missing active / review removal: {manualSync.counts.missingActive}</div>
-          {manualSync.missing.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{manualSync.missing.map((row, idx) => <span key={`${row.IDBOM}-${idx}`} className="text-xs font-mono px-2 py-1 rounded border border-rose-700 text-rose-200 bg-rose-950/50">{row.Component} · MISSING FROM LOADED BOM</span>)}</div>}
+          <div className="text-xs mt-2 font-mono">Configured: {manualSync.counts.configured} · BOM only/history unknown: {manualSync.counts.bomOnly} · Missing active: {manualSync.counts.missingActive} · Possible rename: {manualSync.counts.possibleRenames} · UOM changed: {manualSync.counts.uomChanged} · ID changed: {manualSync.counts.idChanged}</div>
+          {manualSync.renames?.length > 0 && <div className="mt-2 p-2 border border-amber-500/40 bg-amber-950/40 rounded text-xs">
+            <div className="font-black text-amber-200">POSSIBLE PN RENAME — Manual confirmation required</div>
+            {manualSync.renames.map(item => <div key={item.oldPN} className="font-mono mt-1 text-amber-100">{item.oldPN} → {item.newPN} (IDBOM {item.id}) · {item.decision.toUpperCase()}</div>)}
+            <div className="mt-1 text-amber-300">TRANSFER RULE giữ Scan Type/Role nhưng xóa Fixed String để kiểm tra barcode mới; RETIRE OLD RULE giữ PN mới ở IGNORE. Không thể Save khi còn PENDING.</div>
+          </div>}
+          {manualSync.counts.ambiguous > 0 && <div role="alert" className="text-rose-200 font-bold mt-2">{manualSync.counts.ambiguous} ambiguous BOM ID match(es): Sync save is blocked to avoid losing active rules.</div>}
+          {manualSync.missing.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{manualSync.missing.map((row, idx) => (
+            <span key={`${row.IDBOM}-${idx}`} className="flex items-center gap-2 text-xs font-mono px-2 py-1 rounded border border-rose-700 text-rose-200 bg-rose-950/50">
+              {row.Component} · {row.__ecnStatus}
+              {row.__ecnStatus === 'OLD RULE MISSING FROM CURRENT BOM' && !manualSync.manualMappings?.some(item => item.oldPN === row.Component) && (
+                <button type="button" onClick={async () => {
+                  const newPN = window.prompt(`Old PN ${row.Component} không còn trong BOM đã tải.\nNếu ERP đổi cả IDBOM, nhập chính xác PN thay thế đang hiển thị trong cây BOM (không được đoán):`);
+                  if (!newPN?.trim()) return;
+                  if (!window.confirm(`Xác nhận CHUYỂN rule ${row.Component} → ${newPN.trim()}?\nIDBOM cũ và mới khác nhau. Fixed String sẽ được xóa và bắt buộc review.`)) return;
+                  try { await useModelConfigStore.getState().manualMapMissingRule(row.Component, newPN.trim()); }
+                  catch (e) { alert(e?.message || 'Mapping failed'); }
+                }} className="text-[10px] border border-amber-500 rounded px-2 py-1 text-amber-200 hover:bg-amber-900/50">MAP TO PN...</button>
+              )}
+            </span>))}</div>}
+          {manualSync.manualMappings?.length > 0 && <div className="text-amber-200 text-xs mt-2">Manual PN mappings: {manualSync.manualMappings.map(item => `${item.oldPN} → ${item.newPN}`).join(', ')}. Verify new barcode formats before Save.</div>}
         </div>
       )}
       {isEcnMode && ecnReview && !MasterRouting.some(node => {

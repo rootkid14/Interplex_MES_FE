@@ -1,0 +1,15 @@
+{
+  "version": "0.5.0-MANUAL-BOMSYNC-PN-RENAME-STAGING",
+  "changed": [
+    "Interplex_MES_FE/src/store/ModelConfigStore.js",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx"
+  ],
+  "baselines": {
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "91cf3c45d811e8ef4bcb164980494d28a51d43094d3d35c4d000fdcfaa15d47a",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "417dffdc4eaf42202b9bd565561cece07799cca938c0fc57f991a681300777f8"
+  },
+  "targets": {
+    "Interplex_MES_FE/src/store/ModelConfigStore.js": "fc78cd11782911c03a36284e8bd7849f3608191fb7d09f754ddefa40dce23777",
+    "Interplex_MES_FE/src/pages/BomConfig.jsx": "84c56ec91471a5f16384b32801102c2034e0e6853e2b2a4a8a1b905534431612"
+  }
+}
